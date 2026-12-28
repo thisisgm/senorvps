@@ -36,7 +36,7 @@ mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn 
 toml=/nixos/vps/server.toml.new
 curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop, nothing changed"; exit 1; }
 if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
-  rm -f -- "$toml"; echo "server.toml checksum mismatch: stop, nothing changed"; exit 1
+  rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
 fi
 mv -f -- "$toml" /nixos/vps/server.toml
 echo '@RELEASE_KEY@' > /nixos/vps/release.pub
@@ -47,20 +47,30 @@ step "copy network settings"
 python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
-r4=ip("-4","route","show","default"); r4=r4[0] if r4 else None
-r6=ip("-6","route","show","default"); r6=r6[0] if r6 else None
-r=r4 or r6
-if not r: raise SystemExit("no default route found: stop, nothing changed")
-l=ip("addr","show","dev",r["dev"])[0]
+def gw(r):
+    if not r: return None
+    if r.get("gateway"): return r["gateway"]
+    for n in r.get("nexthops", []):
+        if n.get("gateway"): return n["gateway"]
+    return None
+rs4=ip("-4","route","show","default"); rs6=ip("-6","route","show","default")
+r4=rs4[0] if rs4 else None
+dev=r4["dev"] if r4 else (rs6[0]["dev"] if rs6 else None)
+if not dev: raise SystemExit("no default route found: stop, nothing changed")
+r6=next((r for r in rs6 if r.get("dev")==dev), None)
 ra=bool(r6 and r6.get("protocol")=="ra")
+g4=gw(r4); g6=None if ra else gw(r6)
+if not ra and (r4 or r6) and not (g4 or g6):
+    raise SystemExit("default route has no gateway: stop, nothing changed")
+l=ip("addr","show","dev",dev)[0]
 print(f"[Match]\nPermanentMACAddress={l['address']}\n\n[Network]\nDHCP=no\nIPv6AcceptRA={'yes' if ra else 'no'}")
 for a in l["addr_info"]:
     if a["scope"]=="global": print(f"Address={a['local']}/{a['prefixlen']}")
 f="/run/systemd/resolve/resolv.conf"; f=f if os.path.exists(f) else "/etc/resolv.conf"
 for d in open(f):
     if d.startswith("nameserver"): print("DNS="+d.split()[1])
-if not ra and r6 and r6.get("gateway"): print(f"\n[Route]\nGateway={r6['gateway']}\nGatewayOnLink=yes")
-if r4 and r4.get("gateway"): print(f"\n[Route]\nGateway={r4['gateway']}\nGatewayOnLink=yes")
+if g6: print(f"\n[Route]\nGateway={g6}\nGatewayOnLink=yes")
+if g4: print(f"\n[Route]\nGateway={g4}\nGatewayOnLink=yes")
 P
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
 sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2"; }

@@ -2,8 +2,12 @@
 # runs in nixstead-nix: release.sh <version> <break> <urgent> [kernel]  -> signed release in /s/pub/channel
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes"
-M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/nixos-26.11#minisign^out" | head -1)/bin/minisign   # same version as on the servers
 v=$1 b=$2 u=$3 k=${4:-latest}
+if ! [[ "$v" =~ ^[0-9]+$ ]] || [ "$v" -le 0 ]; then
+  echo "invalid version: $v" >&2
+  exit 1
+fi
+M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/nixos-26.11#minisign^out" | head -1)/bin/minisign   # same version as on the servers
 mkdir -p /s/pub/channel
 rm -rf -- "/s/rel/$v"
 mkdir -p "/s/rel/$v"

@@ -1,17 +1,24 @@
 #!/bin/bash
-# join.sh <hostname> [key]: on the old system, join the private network with the new system's own program and keep that identity
+# join.sh <hostname>: on the old system, join the private network with the new system's own program and keep that identity
 set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: TS_AUTHKEY_FILE=<file> $0 <hostname>" >&2; exit 1; }
 T=$(cat /nix/first-system)/sw/bin; mkdir -p /nixos/var/lib/tailscale /run/tailscale
 keyfile=$(mktemp)
-trap 'rm -f -- "$keyfile"' EXIT
+p=
+cleanup(){
+  rm -f -- "$keyfile"
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    kill "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 chmod 600 "$keyfile"
 if [ -n "${TS_AUTHKEY_FILE:-}" ]; then
   [ -r "$TS_AUTHKEY_FILE" ] || { echo "auth key file not readable: stop" >&2; exit 1; }
   cat -- "$TS_AUTHKEY_FILE" > "$keyfile"
-elif [ "${2:-}" = "-" ] || [ $# -lt 2 ]; then
-  cat > "$keyfile"
 else
-  printf '%s' "$2" > "$keyfile"
+  cat > "$keyfile"
 fi
 [ -s "$keyfile" ] || { echo "auth key is empty: stop" >&2; exit 1; }
 $T/tailscaled --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock > /var/log/ts-spike.log 2>&1 < /dev/null &

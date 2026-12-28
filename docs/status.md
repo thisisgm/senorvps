@@ -17,12 +17,14 @@ The move to Nix's own ways in `nix-way.md`. `release.sh` with the checks as a ga
    build the new system and use its own `vps-update`. It needs a restart.
 2. On that release: boot menu made from `boot.json`, folders from tmpfiles after a restart, a refused live switch waits for a restart, a broken
    release goes back, backup with its report and its failure report, restore, clean-up and deduplication, nix-direnv, a wrong `server.toml` is refused.
-3. The tuned C compiler (`pkgs.vps.gcc`) is built and measured: it recovers about 10 to 20% on C work and narrows the gap rather than
-   closing it (t3OS stays about 7 to 12% faster on the whole Lua project and about 25 ms faster per small file). Putting it into
-   `os/agents.nix` in place of `gcc` and measuring again with release 21 remains to be done.
+3. The tuned C compiler (`pkgs.vps.gcc`) is built and measured, but not yet wired into `os/agents.nix`, and measuring it again with
+   release 21 remains to be done. The shipped GCC is about 29% slower than t3OS on Lua (4041 ms vs 3137 ms). The tuned GCC recovers
+   about 10 to 20% on Lua, narrowing the gap to about 7 to 12%, and about 5% on one small file, where t3OS stays about 25 ms faster
+   per call.
 4. Repeat security, tasks, chats, containers and the comparison with t3OS, this time with the same Node version on both sides.
 5. The installer as one command: confirm, join Tailscale, remove the old system, open T3 on the private network, warn before a Tailscale key ends.
 6. Full restore on a fresh server. ARM.
 
 ## Not better than t3OS yet
-C compiling (7 to 12% slower on Lua, see 3), start of Bash and `gcc --version` by a few milliseconds, `npm ci` slightly.
+C compiling with the shipped GCC (about 29% slower on Lua, see 3; the tuned GCC narrows the gap to about 7 to 12% but is not
+wired in yet), start of Bash and `gcc --version` by a few milliseconds, `npm ci` slightly.

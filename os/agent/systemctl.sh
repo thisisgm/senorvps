@@ -3,7 +3,7 @@ real=/run/current-system/sw/bin/systemctl; verb=""; units=(); args=("$@")
 while [ $# -gt 0 ]; do
   case $1 in
     --user | --system | --global) exec "$real" "${args[@]}" ;;
-    -n | -o | -p | -t | -H | -M | -s | --lines | --output | --property | --type | --state | --host | --machine | --signal | --kill-whom | --root | --job-mode | --after | --before)
+    -n | -o | -p | -P | -t | -H | -M | -s | --lines | --output | --property | --type | --state | --host | --machine | --signal | --kill-whom | --root | --job-mode)
       if [ $# -ge 2 ]; then shift; fi
       shift ;;
     -*) shift ;;

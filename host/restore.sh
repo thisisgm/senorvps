@@ -1,21 +1,19 @@
 #!/bin/bash
-# restore.sh <repo> [password]: on a freshly prepared (not yet restarted) old system, bring back a lost server's data.
+# restore.sh <repo>: on a freshly prepared (not yet restarted) old system, bring back a lost server's data.
 # Needs only two things from the person: the backup address and the backup key.
 set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: RESTIC_PASSWORD_FILE=<file> $0 <repo>" >&2; exit 1; }
 repo=$1
 pw=
 if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
   pw=$(cat -- "$RESTIC_PASSWORD_FILE") || { echo "cannot read backup password file: stop" >&2; exit 1; }
 elif [ -n "${RESTIC_PASSWORD:-}" ]; then
   pw=$RESTIC_PASSWORD
-elif [ $# -ge 2 ]; then
-  pw=$2
 else
   IFS= read -r pw || true
 fi
 [ -n "$pw" ] || { echo "no backup password: stop" >&2; exit 1; }
-umask 077
-pwf=$(mktemp)
+pwf=$(umask 077; mktemp)
 trap 'rm -f -- "$pwf"' EXIT
 chmod 600 "$pwf"
 printf '%s\n' "$pw" > "$pwf"
@@ -30,6 +28,8 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
   [ -f "$c/index" ] && [ ! -L "$c/index" ] || { echo "unsafe database copy index: stop" >&2; exit 1; }
   home_real=$(realpath -e /nixos/home/agent) || { echo "missing agent home: stop" >&2; exit 1; }
   [ "$home_real" = /nixos/home/agent ] || { echo "unsafe agent home: stop" >&2; exit 1; }
+  c_real=$(realpath -e "$c") || { echo "unsafe database copy path: stop" >&2; exit 1; }
+  case "$c_real/" in "$home_real"/*) ;; *) echo "unsafe database copy path: stop" >&2; exit 1 ;; esac
   while read -r n f; do
     [[ $n =~ ^[0-9]+$ ]] || { echo "unsafe database copy name: stop" >&2; exit 1; }
     [ -f "$c/$n" ] && [ ! -L "$c/$n" ] || { echo "unsafe database copy file: stop" >&2; exit 1; }
@@ -41,8 +41,11 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
     parent_real=$(realpath -e "$parent") || { echo "unsafe database parent: stop" >&2; exit 1; }
     case "$parent_real/" in "$home_real"/*) ;; *) echo "unsafe database parent: stop" >&2; exit 1 ;; esac
     [ ! -L "$dest" ] || { echo "unsafe database destination: stop" >&2; exit 1; }
-    setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm"
-    setpriv --reuid=1000 --regid=1000 --clear-groups -- install -m 600 -- "$c/$n" "$dest"
+    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm" ||
+       ! setpriv --reuid=1000 --regid=1000 --clear-groups -- install -m 600 -- "$c/$n" "$dest"; then
+      echo "warning: cannot restore database $dest" >&2
+      continue
+    fi
   done < "$c/index"
 fi
 mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$pw" > /nixos/vps/secrets/backup-key)
