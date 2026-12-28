@@ -1,0 +1,37 @@
+<svg width="248" height="32" viewBox="0 0 248 32" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Built on NixOS for T3 Code">
+  <defs>
+    <linearGradient id="nixLight" gradientUnits="userSpaceOnUse" gradientTransform="translate(70.650339,-1055.1511)" x1="200.59668" y1="351.41116" x2="290.08701" y2="506.18814">
+      <stop offset="0" stop-color="#699ad7"/>
+      <stop offset="0.24345" stop-color="#7eb1dd"/>
+      <stop offset="1" stop-color="#7ebae4"/>
+    </linearGradient>
+    <linearGradient id="nixDark" gradientUnits="userSpaceOnUse" gradientTransform="translate(864.69589,-1491.3405)" x1="-584.19934" y1="782.33563" x2="-496.29703" y2="937.71399">
+      <stop offset="0" stop-color="#415e9a"/>
+      <stop offset="0.23169" stop-color="#4a6baf"/>
+      <stop offset="1" stop-color="#5277c3"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(14,2)">
+    <svg x="0" y="0" width="28" height="28" viewBox="0 0 501.56251 501.56249">
+      <g transform="translate(-156.41121,933.30685)">
+        <g transform="matrix(0.99994059,0,0,0.99994059,-0.06321798,33.188377)">
+          <path id="arm-a" d="m 309.54892,-710.38827 122.19683,211.67512 -56.15706,0.5268 -32.6236,-56.8692 -32.85645,56.5653 -27.90237,-0.011 -14.29086,-24.6896 46.81047,-80.4901 -33.22946,-57.8257 z" fill="url(#nixLight)" fill-rule="evenodd"/>
+          <use href="#arm-a" transform="rotate(60,407.11155,-715.78724)"/>
+          <use href="#arm-a" transform="rotate(-60,407.31177,-715.70016)"/>
+          <use href="#arm-a" transform="rotate(180,407.41868,-715.7565)"/>
+          <path id="arm-b" d="m 309.54892,-710.38827 122.19683,211.67512 -56.15706,0.5268 -32.6236,-56.8692 -32.85645,56.5653 -27.90237,-0.011 -14.29086,-24.6896 46.81047,-80.4901 -33.22946,-57.8257 z" fill="url(#nixDark)" fill-rule="evenodd"/>
+          <use href="#arm-b" transform="rotate(120,407.33916,-716.08356)"/>
+          <use href="#arm-b" transform="rotate(-120,407.28823,-715.86995)"/>
+        </g>
+      </g>
+    </svg>
+    <text x="34" y="19.5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="16.5" font-weight="600" fill="#f0f6fc">NixOS</text>
+  </g>
+  <line x1="112.5" y1="6.5" x2="112.5" y2="25.5" stroke="#30363d" stroke-width="1"/>
+  <g transform="translate(124,0)">
+    <svg x="0" y="5.5" width="34.3" height="21" viewBox="14.5 36 96.5 59">
+      <path d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z" fill="#f0f6fc"/>
+    </svg>
+    <text x="41" y="21.5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="16.5" font-weight="600" fill="#f0f6fc">T3 Code</text>
+  </g>
+</svg>
