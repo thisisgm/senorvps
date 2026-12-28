@@ -1,19 +1,22 @@
 #!/bin/bash
-# runs in senorvps-nix: release.sh <version> <break> <urgent> [kernel]  -> signed release in /s/pub/channel
+# runs in senorvps-nix: release.sh <version> <break> <urgent> [kernel] [tuned_gcc]  -> signed release in /s/pub/channel
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes"
-v=$1 b=$2 u=$3 k=${4:-latest}
+v=$1 b=$2 u=$3 k=${4:-latest} tg=${5:-false}
 if ! [[ "$v" =~ ^[1-9][0-9]*$ ]]; then
   echo "invalid version: $v" >&2
   exit 1
 fi
 [[ "$u" == true || "$u" == false ]] || { echo "invalid urgent flag: $u" >&2; exit 1; }
-M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/nixos-26.11#minisign^out" | head -1)/bin/minisign   # same version as on the servers
+[[ "$tg" == true || "$tg" == false ]] || { echo "invalid tuned_gcc flag: $tg" >&2; exit 1; }
+rev=$(jq -r '.nodes.nixpkgs.locked.rev' /s/src/flake.lock)
+[ -n "$rev" ] && [ "$rev" != null ] || { echo "no nixpkgs rev in /s/src/flake.lock" >&2; exit 1; }
+M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/${rev}#minisign^out" | head -1)/bin/minisign   # same version as on the servers
 mkdir -p /s/pub/channel
 rm -rf -- "/s/rel/$v"
 mkdir -p "/s/rel/$v"
 tar -C /s/src -cf - flake.nix flake.lock server.toml os | tar -C "/s/rel/$v" -xf -
-printf '{ version = "%s"; break = "%s"; kernel = "%s"; }\n' "$v" "$b" "$k" > "/s/rel/$v/os/release.nix"
+printf '{ version = "%s"; break = "%s"; kernel = "%s"; tuned_gcc = %s; }\n' "$v" "$b" "$k" "$tg" > "/s/rel/$v/os/release.nix"
 src=$(nix store add --name source "/s/rel/$v")
 sys=$(nix build --no-link --print-out-paths "path:$src#nixosConfigurations.server.config.system.build.toplevel" 2>"/s/run/rel$v.log") || { tail -5 "/s/run/rel$v.log"; exit 1; }
 # No release without its checks. The test starts a container, which Nix allows only with these settings.
