@@ -111,8 +111,7 @@ in
       substituters = lib.optional (settings.updates.channel != "") settings.updates.channel;
       trusted-public-keys = settings.updates.keys;
       always-allow-substitutes = true;
-      max-jobs = "auto";
-      max-substitution-jobs = 32;
+      max-jobs = 2;
       http-connections = 50;
       cores = 0;
       min-free = 2 * 1024 * 1024 * 1024;

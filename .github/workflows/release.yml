@@ -166,10 +166,17 @@ jobs:
             # Retain the immutable pair for publish.sh to compare against the signed artifact.
             fetch_channel_file "releases/$version.json" || true
             fetch_channel_file "releases/$version.json.minisig" || true
+            manifest="$channel/releases/$version.json"
             if [ "${RESOLVE_VERSION:-false}" = true ] &&
-               { [ -e "$channel/releases/$version.json" ] || [ -e "$channel/releases/$version.json.minisig" ]; }; then
+               { [ -e "$manifest" ] || [ -e "$manifest.minisig" ]; }; then
               echo "Refusing to overwrite published release: $version" >&2
               exit 1
+            fi
+            if [ "${SYNC_MODE:-}" = r2 ] &&
+               { { [ -e "$manifest" ] && [ ! -e "$manifest.minisig" ]; } ||
+                 { [ ! -e "$manifest" ] && [ -e "$manifest.minisig" ]; }; }; then
+              # Stage the full pair locally. The R2 upload checks existing objects byte for byte.
+              rm -f -- "$manifest" "$manifest.minisig"
             fi
             next_version=$((version + 1))
             if [ "$next_version" -gt "$version" ] && fetch_channel_file "releases/$next_version.json"; then
@@ -391,6 +398,8 @@ jobs:
             rm -f -- "$STATE_DIR/cache-$system/cache.tar"
           done
       - name: Recheck channel before publishing
+        env:
+          SYNC_MODE: ${{ needs.resolve.outputs.sync_mode }}
         run: *check_channel
       - name: Stage verified channel pointers
         run: sh host/publish.sh "$RELEASE_VERSION"
