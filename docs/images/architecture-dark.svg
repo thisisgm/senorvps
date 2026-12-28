@@ -1,104 +1,109 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="776" viewBox="0 0 1200 776" role="img" aria-labelledby="title description">
   <title id="title">SeñorVPS architecture</title>
-  <desc id="description">Tailscale HTTPS connects your devices to T3 Code. T3 Code starts sessions in an isolated Linux root and connects to senormcp. The NixOS host checks for idle sessions before updates, sends alerts to senormcp and provides fleet health data.</desc>
+  <desc id="description">Tailscale HTTPS connects you to T3 Code with 0 public TCP ports. T3 Code, agent filesystem mounts, command-line tools and senormcp share the user@1000 mount namespace. T3 Code accepts masked secrets and connects to senormcp over standard input and output. The NixOS host defers restarts until idle or the deadline, reports resource alerts and provides fleet health data.</desc>
   <defs>
     <style>
-      text { font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 14px; fill: #b1bac4 }
-      .heading { font-size: 18px; font-weight: 600; fill: #f0f6fc }
-      .note { font-size: 14px; font-weight: 400; fill: #b1bac4 }
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px }
-      .heading .mono { font-size: 16px }
+      text { font-family: Inter, system-ui, sans-serif; font-size: 17px; fill: #b1bac4 }
+      .title, .heading { font-size: 21px; font-weight: 600; fill: #f0f6fc }
+      .title { font-size: 26px }
+      .note { font-size: 17px; font-weight: 400; fill: #b1bac4 }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16.5px }
+      .label { font-weight: 600; fill: #f0f6fc }
       .box { fill: #161b22; stroke: #484f58; stroke-width: 1.5 }
-      .boundary { fill: none; stroke: #6e7681; stroke-width: 1.5; stroke-dasharray: 5 4 }
-      .edge { fill: none; stroke: #58a6ff; stroke-width: 1.8; marker-end: url(#arrow) }
-      .label { fill: #f0f6fc; font-weight: 500 }
+      .frame, .boundary { fill: none; stroke: #768390; stroke-width: 1.5 }
+      .boundary { stroke-dasharray: 7 5 }
+      .edge { fill: none; stroke: #58a6ff; stroke-width: 2; marker-end: url(#arrow) }
     </style>
-    <marker id="arrow" markerWidth="9" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0 0 9 5 0 10Z" fill="#58a6ff"/>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 10 5 0 10Z" fill="#58a6ff"/>
     </marker>
   </defs>
-  <rect width="1200" height="675" fill="#0d1117"/>
+  <rect width="1200" height="776" fill="#0d1117"/>
 
-  <g id="namespace">
-    <rect class="boundary" x="566" y="34" width="610" height="326" rx="6"/>
-    <text class="heading" x="586" y="68">Agent Mount Namespace <tspan class="note">(non-root by default)</tspan></text>
-    <path d="M870 141H902 M1029 194V232" stroke="#6e7681" stroke-width="1.5"/>
-    <g text-anchor="middle">
-      <rect class="box" x="586" y="88" width="284" height="106" rx="6"/>
-      <text class="heading" x="728" y="121">Isolated Linux Root</text>
-      <text class="mono" x="728" y="149" xml:space="preserve">/usr  /opt  /srv  /var/www</text>
-      <text x="728" y="172">Ubuntu-table apt · Podman · Chrome</text>
+  <g id="server">
+    <rect class="frame" x="202" y="12" width="986" height="752" rx="12"/>
+    <text class="title" x="224" y="50">SeñorVPS server</text>
 
-      <rect class="box" x="902" y="88" width="254" height="106" rx="6"/>
-      <text class="heading" x="1029" y="121">Fast CLI &amp; Shims</text>
-      <text x="1029" y="149">Blood <tspan class="mono">diff/wc/sort/fd/jq</tspan></text>
-      <text x="1029" y="172">Static cc-front · PGO GCC</text>
+    <g id="namespace">
+      <rect class="boundary" x="222" y="70" width="946" height="398" rx="8"/>
+      <text class="heading" x="242" y="105">Agent mount namespace · user@1000 <tspan class="note">(non-root by default)</tspan></text>
+      <g text-anchor="middle">
+        <rect class="box" x="242" y="124" width="417" height="112" rx="6"/>
+        <text class="heading" x="450" y="158">Agent filesystem mounts</text>
+        <text class="mono" x="450" y="188" xml:space="preserve">/usr  /opt  /srv  /var/www</text>
+        <text x="450" y="214">Ubuntu-table apt · Podman · Chrome</text>
 
-      <rect class="box" x="758" y="232" width="398" height="106" rx="6"/>
-      <text class="heading" x="957" y="265">senormcp <tspan class="note">(MCP)</tspan></text>
-      <text x="957" y="293">Skills · secretspec</text>
-      <text x="957" y="316">Live OOM &amp; crash alerts · <tspan class="mono">fleet_status</tspan></text>
+        <rect class="box" x="677" y="124" width="471" height="112" rx="6"/>
+        <text class="heading" x="912" y="158">Fast CLI &amp; Shims</text>
+        <text x="912" y="188">Blood <tspan class="mono">diff/wc/sort/fd/jq</tspan></text>
+        <text x="912" y="214">Static cc-front · opt. PGO GCC · secretspec</text>
+
+        <rect class="box" x="242" y="300" width="352" height="148" rx="6"/>
+        <text class="heading" x="418" y="336">T3 Code</text>
+        <text class="mono" x="418" y="367">MemoryLow=512M</text>
+        <text x="418" y="394">systemd-oomd avoid</text>
+        <text x="418" y="421">Masked <tspan class="mono">request_secret</tspan></text>
+
+        <rect class="box" x="752" y="300" width="396" height="148" rx="6"/>
+        <text class="heading" x="950" y="348">senormcp</text>
+        <text x="950" y="381">Skills · server_info · fleet_status</text>
+        <text x="950" y="410">Live memory, disk &amp; crash alerts</text>
+
+        <path class="edge" d="M418 300V237"/>
+        <text class="label" x="434" y="274" text-anchor="start">spawns sessions</text>
+        <path class="edge" d="M594 374H751"/>
+        <text class="label" x="673" y="359">MCP (stdio)</text>
+      </g>
+    </g>
+
+    <g id="host-connections">
+      <path class="edge" d="M264 550V449"/>
+      <text class="label" x="281" y="501">Idle check</text>
+      <text x="281" y="527">defer until idle or deadline</text>
+      <path class="edge" d="M794 550V449"/>
+      <g text-anchor="end">
+        <text class="label" x="777" y="501">Live alerts</text>
+        <text x="777" y="527"><tspan class="mono">oom_kill</tspan> / disk events</text>
+        <path class="edge" d="M1126 448V549"/>
+        <text class="label" x="1109" y="501">Peer health</text>
+        <text class="mono" x="1109" y="527">fleet_status</text>
+      </g>
+    </g>
+
+    <g id="host">
+      <rect class="box" x="222" y="550" width="946" height="194" rx="8"/>
+      <text class="heading" x="242" y="585">Declared NixOS Host</text>
+      <text x="1148" y="585" text-anchor="end"><tspan class="mono">flake.nix + server.toml</tspan> · x86_64 &amp; ARM64</text>
+      <text x="242" y="616">Immutable OS + <tspan class="mono">/persist</tspan> · Read-only <tspan class="mono">/nix/store</tspan> · Host services keep their own <tspan class="mono">/usr</tspan></text>
+      <path d="M242 634.5H1148 M532.5 651V727 M858.5 651V727" stroke="#484f58"/>
+      <g text-anchor="middle">
+        <text class="heading" x="377" y="669">Updates &amp; rollback</text>
+        <text x="377" y="698">Optional signed updates</text>
+        <text x="377" y="723">SSH health + GRUB fallback</text>
+
+        <text class="heading" x="695" y="669">Memory &amp; disk</text>
+        <text x="695" y="698">zswap + swap · systemd-oomd</text>
+        <text x="695" y="723">Nix GC · T3 compaction · cache cap</text>
+
+        <text class="heading" x="1013" y="669">Backups &amp; fleet</text>
+        <text x="1013" y="698">Optional encrypted restic</text>
+        <text x="1013" y="723">Slots 1 to 6 · tailnet :9108</text>
+      </g>
     </g>
   </g>
 
   <g id="entry" text-anchor="middle">
-    <rect class="box" x="24" y="243" width="174" height="84" rx="6"/>
-    <text class="heading" x="111" y="278">You</text>
-    <text x="111" y="305">Desktop, web, phone</text>
-
-    <rect class="box" x="326" y="213" width="224" height="144" rx="6"/>
-    <text class="heading" x="438" y="247">T3 Code</text>
-    <text x="438" y="275">Protected: <tspan class="mono">MemoryLow=512M</tspan>,</text>
-    <text x="438" y="297">systemd-oomd</text>
-    <text x="438" y="325">Masked <tspan class="mono">request_secret</tspan></text>
-
-    <path class="edge" aria-label="Tailscale HTTPS · 0 public ports" d="M198 285H326"/>
-    <text class="label" x="262" y="273">Tailscale HTTPS</text>
-    <text x="262" y="307">0 public ports</text>
-    <path class="edge" d="M438 213V141H586"/>
-    <text class="label" x="496" y="128">spawns sessions</text>
-    <path class="edge" d="M550 285H758"/>
-    <text class="label" x="662" y="272">MCP + <tspan class="mono">request_secret</tspan></text>
-  </g>
-
-  <g id="host">
-    <rect class="boundary" x="24" y="454" width="1152" height="190" rx="6"/>
-    <text class="heading" x="44" y="485">Declared NixOS Host</text>
-    <text x="44" y="509">(<tspan class="mono">flake.nix + server.toml</tspan> · x86_64 &amp; ARM64)</text>
-    <g text-anchor="middle">
-      <rect class="box" x="44" y="526" width="272" height="98" rx="6"/>
-      <text class="heading" x="180" y="556">Immutable OS + <tspan class="mono">/persist</tspan></text>
-      <text x="180" y="582">Read-only <tspan class="mono">/nix/store</tspan></text>
-      <text x="180" y="605">Host never reads agent <tspan class="mono">/usr</tspan></text>
-
-      <rect class="box" x="332" y="526" width="232" height="98" rx="6"/>
-      <text class="heading" x="448" y="556">Updates &amp; Rollback</text>
-      <text x="448" y="582">Signed daily live switch</text>
-      <text x="448" y="605">SSH health + GRUB fallback</text>
-
-      <rect class="box" x="580" y="526" width="280" height="98" rx="6"/>
-      <text class="heading" x="720" y="556">Auto Memory &amp; Disk</text>
-      <text x="720" y="582">zswap + swap · systemd-oomd</text>
-      <text x="720" y="605">Nix GC · T3 compaction · cache cap</text>
-
-      <rect class="box" x="876" y="526" width="280" height="98" rx="6"/>
-      <text class="heading" x="1016" y="556">Backups &amp; Fleet <tspan class="mono">(:9108)</tspan></text>
-      <text x="1016" y="582">Nightly encrypted Restic</text>
-      <text x="1016" y="605">Staggered slots 1..6 · tailnet peers</text>
+    <g stroke="#58a6ff" stroke-width="3" fill="none" stroke-linejoin="round">
+      <rect x="58" y="156" width="74" height="49" rx="4"/>
+      <path d="M95 205V217 M76 217H114"/>
+      <rect x="118" y="176" width="26" height="46" rx="4" fill="#0d1117"/>
+      <path d="M127 215H135"/>
     </g>
-  </g>
-
-  <g id="host-connections">
-    <path class="edge" d="M438 526V357"/>
-    <path class="edge" d="M804 526V338"/>
-    <path class="edge" d="M1029 338V526"/>
-    <g text-anchor="end">
-      <text class="label" x="424" y="403">idle check</text>
-      <text x="424" y="425">no mid-run restart</text>
-      <text class="label" x="790" y="403"><tspan class="mono">oom_kill</tspan> / disk events</text>
-      <text x="790" y="425">live alerts</text>
-    </g>
-    <text class="label" x="1043" y="403"><tspan class="mono">fleet_status</tspan></text>
-    <text x="1043" y="425">peer health</text>
+    <text class="heading" x="101" y="262">You</text>
+    <text x="101" y="291">Desktop, web</text>
+    <text x="101" y="315">or phone</text>
+    <text class="label" x="101" y="359">Tailscale HTTPS</text>
+    <path class="edge" aria-label="Tailscale HTTPS · 0 public TCP ports" d="M16 374H241"/>
+    <text x="101" y="402">0 public TCP ports</text>
   </g>
 </svg>
