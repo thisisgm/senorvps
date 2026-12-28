@@ -56,6 +56,7 @@ pkgs.testers.runNixOSTest {
         agent("echo 'int main(){return 0;}' > m.c && gcc m.c -o m && ./m")
     with subtest("fleet health and status"):
         server.succeed("test -e /etc/vps/fleet.json")
+        assert "SenorVPS status" in server.succeed("env -i /run/current-system/sw/bin/vps-status")
         server.wait_for_unit("vps-fleet-health.service")
         assert server.succeed("systemctl is-active vps-fleet-health.service").strip() == "active"
         fleet_health_check = """
@@ -139,6 +140,7 @@ pkgs.testers.runNixOSTest {
     payload = json.loads(info["content"][0]["text"])
     assert "senorvps-environment" in payload["skills"], payload
     assert isinstance(payload["tools"], list), payload
+    assert isinstance(payload["incidents"], list), payload
     fleet = rpc(next_id + 1, "tools/call", {"name": "fleet_status", "arguments": {}})["result"]
     assert fleet["resultType"] == "complete", fleet
     assert fleet.get("isError") is not True, fleet

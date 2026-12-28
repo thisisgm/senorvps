@@ -15,11 +15,13 @@ import math
 import os
 import queue
 import re
+import select
 import shutil
 import signal
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -65,16 +67,32 @@ SERVER_INSTRUCTIONS = (
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
+_STDOUT_LOCK = threading.Lock()
+_LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")
+_OOM_HINT = "Lower build/test concurrency (e.g. -j2) or split memory-heavy steps before retrying."
 
 
-def server_instructions():
+def server_instructions(incidents=None):
     if os.uname().machine == "aarch64":
-        return (
-            SERVER_INSTRUCTIONS
-            + " apt table installs and auto-installed Chromium are x86_64-only for now. "
+        arch_suffix = (
+            " apt table installs and auto-installed Chromium are x86_64-only for now. "
             "Native tools and local .deb installs work on arm64."
         )
-    return SERVER_INSTRUCTIONS + " Use apt-get install for table packages."
+    else:
+        arch_suffix = " Use apt-get install for table packages."
+    instructions = SERVER_INSTRUCTIONS + arch_suffix
+    if incidents is None:
+        incidents = collect_incidents()
+    if not incidents:
+        return instructions
+    prefix = " RECENT INCIDENTS: "
+    suffix = ". Call server_info for details."
+    # Put live signals first so they fit alongside recent recorded events.
+    items = "; ".join(
+        f"{item['kind']}: {item['summary'].rstrip('.')}"
+        for item in sorted(incidents, key=lambda item: item["ts"].removesuffix("Z"), reverse=True)
+    )
+    return instructions + prefix + items[:320 - len(prefix) - len(suffix)].rstrip(" ;.") + suffix
 
 
 TOOL_NAMES = (
@@ -252,6 +270,7 @@ def _server_capabilities():
     return {
         "resources": {},
         "tools": {},
+        "logging": {},
         "extensions": {
             "io.modelcontextprotocol/skills": {
                 "directoryRead": False,
@@ -742,6 +761,277 @@ def _statvfs_free_gb(path, fallback=None):
         except OSError:
             return 0.0
     return round((stats.f_bavail * stats.f_frsize) / (1024.0 ** 3), 2)
+
+
+def _incident_file(path, limit, *, tail=False):
+    def open_nonblocking(name, flags):
+        return os.open(name, flags | os.O_NONBLOCK)
+
+    try:
+        with open(path, "rb", opener=open_nonblocking) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            if tail and info.st_size > limit:
+                handle.seek(info.st_size - limit)
+                return handle.read(limit).partition(b"\n")[2]
+            return handle.read(limit)
+    except (OSError, ValueError):
+        return None
+
+
+def _incident_text(value):
+    if not isinstance(value, str):
+        return ""
+    printable = "".join(char if char.isprintable() else " " for char in value)
+    return " ".join(printable.split())[:200].rstrip()
+
+
+def _recorded_incidents(now, max_age_sec):
+    path = os.environ.get("SENORVPS_INCIDENTS_FILE", "/persist/vps/incidents.jsonl")
+    data = _incident_file(path, 65536, tail=True)
+    if data is None:
+        return None
+    incidents = []
+    for line in reversed(data.split(b"\n")):
+        try:
+            item = json.loads(line.decode("utf-8"))
+            if not isinstance(item, dict):
+                continue
+            ts = item.get("ts")
+            if not isinstance(ts, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                r"(?:\.[0-9]{1,6})?(?:Z|\+00:00)", ts,
+            ):
+                continue
+            stamp = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        except (ValueError, RecursionError):
+            continue
+        if not 0 <= (now - stamp).total_seconds() <= max_age_sec:
+            continue
+        kind = item.get("kind")
+        summary = _incident_text(item.get("summary"))
+        hint = _incident_text(item.get("hint"))
+        if isinstance(kind, str) and re.fullmatch(r"[a-z0-9_-]+", kind) and summary and hint:
+            incidents.append({
+                "ts": stamp.isoformat().replace("+00:00", "Z"),
+                "kind": kind[:32], "summary": summary, "hint": hint,
+            })
+    return sorted(incidents, key=lambda item: item["ts"].removesuffix("Z"), reverse=True)[:20]
+
+
+def _oom_kills():
+    path = os.environ.get(
+        "SENORVPS_CGROUP_EVENTS", "/sys/fs/cgroup/user.slice/user-1000.slice/memory.events"
+    )
+    data = _incident_file(path, 4096)
+    if data is None:
+        return None
+    counts = {}
+    for line in data.splitlines():
+        key, _, value = line.partition(b" ")
+        value = value.strip()
+        if key in (b"oom_kill", b"oom_group_kill") and len(value) <= 20 and value.isdigit():
+            counts[key] = int(value)
+    return sum(counts.values()) if counts else None
+
+
+def _failed_user_units():
+    if os.environ.get("SENORVPS_CHECK_USER_UNITS", "1") == "0":
+        return None
+    env = None
+    if not (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
+        runtime_dir = f"/run/user/{os.getuid()}"
+        if not os.path.exists(os.path.join(runtime_dir, "bus")):
+            return None
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime_dir)
+    cmd = ["systemctl", "--user", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"]
+    deadline = time.monotonic() + 0.8
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
+            output = bytearray()
+            try:
+                while len(output) < 65536:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                        return None
+                    chunk = proc.stdout.read1(65536 - len(output))
+                    if not chunk:
+                        if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                            return None
+                        return list(dict.fromkeys(
+                            fields[0].decode("ascii") for line in output.splitlines()
+                            if (fields := line.split(None, 1))
+                            and re.fullmatch(rb"[a-zA-Z0-9:_.@\\-]{1,255}", fields[0])
+                        ))
+                    output.extend(chunk)
+                return None
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _env_float(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) else default
+
+
+def _low_disk_summary():
+    threshold = _env_float("SENORVPS_DISK_WARN_GB", 2.0)
+    details = []
+    low = False
+    for mount in ("/persist", "/tmp"):
+        try:
+            free = shutil.disk_usage(mount).free / (1024 ** 3)
+        except OSError:
+            details.append(f"{mount} unavailable")
+        else:
+            low |= free < threshold
+            details.append(f"{mount} {free:.1f} GB")
+    return f"low free disk ({', '.join(details)})" if low else None
+
+
+def _unit_incident(units):
+    names = units[:3]
+    return {
+        "kind": "unit_failed", "units": names,
+        "summary": _incident_text(f"failed user unit(s): {', '.join(names)}"),
+        "hint": "Inspect with journalctl --user -u <unit> -n 30.",
+    }
+
+
+def _disk_incident(summary):
+    return {
+        "kind": "low_disk", "summary": summary,
+        "hint": "Clean large build outputs or temporary files in /tmp before running builds.",
+    }
+
+
+class _IncidentSnapshot:
+    def __init__(self, max_age_sec=86400):
+        self.now = datetime.datetime.now(datetime.timezone.utc)
+        self.recorded = _recorded_incidents(self.now, max_age_sec)
+        self.oom_kills = _oom_kills()
+        self.failed_units = _failed_user_units()
+        self.low_disk = _low_disk_summary()
+
+    def recent(self):
+        ts = self.now.isoformat().replace("+00:00", "Z")
+        incidents = (self.recorded or [])[:10]
+        if self.oom_kills:
+            incidents.append({
+                "ts": ts, "kind": "oom_kill", "count": self.oom_kills,
+                "summary": f"cgroup OOM killer terminated {self.oom_kills} agent process(es) since boot",
+                "hint": "An agent command exceeded available RAM; lower build/test concurrency (e.g. -j2) or split memory-heavy jobs.",
+            })
+        if self.failed_units:
+            incidents.append({"ts": ts, **_unit_incident(self.failed_units)})
+        if self.low_disk:
+            incidents.append({"ts": ts, **_disk_incident(self.low_disk)})
+        return incidents
+
+
+def collect_incidents(max_age_sec=86400):
+    return _IncidentSnapshot(max_age_sec).recent()
+
+
+class _IncidentSession:
+    def __init__(self, send):
+        self.send = send
+        self.interval = _env_float("SENORVPS_WATCH_SEC", 5.0)
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.thread = None
+        self.initialized = False
+        self.level = "warning"
+        self.baseline_oom_kills = None
+        self.seen_keys = set()
+        self.failed_units = set()
+        self.low_disk = False
+
+    @staticmethod
+    def _key(item):
+        return item["ts"], item["kind"], item["summary"], item["hint"]
+
+    def initialize(self):
+        snapshot = _IncidentSnapshot()
+        if not self.initialized:
+            self.baseline_oom_kills = snapshot.oom_kills
+            self.seen_keys = {self._key(item) for item in snapshot.recorded or []}
+            self.failed_units = set(snapshot.failed_units or [])
+            self.low_disk = snapshot.low_disk is not None
+        return snapshot.recent()
+
+    def start(self):
+        if self.initialized:
+            return
+        self.initialized = True
+        if self.interval > 0:
+            self.thread = threading.Thread(target=self._watch, daemon=True)
+            self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(timeout=1)
+
+    def _watch(self):
+        interval = min(threading.TIMEOUT_MAX, max(0.05, self.interval))
+        while not self.stop.wait(interval):
+            try:
+                self.check_new_incidents()
+            except BrokenPipeError:
+                self.stop.set()
+
+    def set_level(self, level):
+        with self.lock:
+            self.level = level
+
+    def _warn(self, data):
+        if self.stop.is_set() or _LOG_LEVELS.index(self.level) > _LOG_LEVELS.index("warning"):
+            return
+        self.send({
+            "jsonrpc": "2.0", "method": "notifications/message",
+            "params": {
+                "level": "warning", "logger": "senormcp",
+                "data": {**data, "caused_during_session": True},
+            },
+        })
+
+    def check_new_incidents(self):
+        with self.lock:
+            snapshot = _IncidentSnapshot()
+            if snapshot.oom_kills is not None:
+                baseline = self.baseline_oom_kills
+                self.baseline_oom_kills = snapshot.oom_kills
+                if baseline is not None and snapshot.oom_kills > baseline:
+                    delta = snapshot.oom_kills - baseline
+                    self._warn({
+                        "kind": "oom_kill", "delta": delta, "total_since_boot": snapshot.oom_kills,
+                        "summary": f"A command during this session triggered {delta} OOM kill(s) (total {snapshot.oom_kills} since boot)",
+                        "hint": _OOM_HINT,
+                    })
+            if snapshot.recorded is not None:
+                keys = set()
+                for item in reversed(snapshot.recorded):
+                    key = self._key(item)
+                    if key not in self.seen_keys and key not in keys:
+                        self._warn(item)
+                    keys.add(key)
+                self.seen_keys = keys
+            if snapshot.failed_units is not None:
+                new = [unit for unit in snapshot.failed_units if unit not in self.failed_units]
+                if new:
+                    self._warn(_unit_incident(new))
+                self.failed_units = set(snapshot.failed_units)
+            if snapshot.low_disk and not self.low_disk:
+                self._warn(_disk_incident(snapshot.low_disk))
+            self.low_disk = snapshot.low_disk is not None
 
 
 def _active_runs():
@@ -1304,6 +1594,7 @@ def fleet_status(timeout_ms=1500):
         "recommended": recommended,
         "nodes": nodes,
         "unreachable": unreachable,
+        "incident_count": len(collect_incidents()),
     }
 
 
@@ -1328,6 +1619,7 @@ def server_info(catalog):
         "fleet_peers": fleet_cfg["peers"],
         "tools": tools,
         "skills": sorted(catalog.by_name),
+        "incidents": collect_incidents(),
     }
     return json.dumps(info, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -1382,7 +1674,7 @@ def call_tool(catalog, name, arguments):
     raise RpcError(-32602, "Unknown tool: " + str(name))
 
 
-def handle_request(message, catalog):
+def handle_request(message, catalog, session):
     if not isinstance(message, dict):
         return _error(None, -32600, "Invalid Request")
     has_id = "id" in message
@@ -1398,6 +1690,8 @@ def handle_request(message, catalog):
         if has_id:
             return _error(request_id, -32600, "Invalid Request")
         return _error(None, -32600, "Invalid Request")
+    if not has_id and method in ("initialize", "logging/setLevel"):
+        return None
     params = message.get("params", {})
     if params is None:
         params = {}
@@ -1406,7 +1700,7 @@ def handle_request(message, catalog):
             return None
         return _error(request_id, -32602, "Invalid params")
     try:
-        result = dispatch(method, params, catalog)
+        result = dispatch(method, params, catalog, session)
     except RpcError as error:
         if not has_id:
             return None
@@ -1421,7 +1715,7 @@ def handle_request(message, catalog):
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
-def dispatch(method, params, catalog):
+def dispatch(method, params, catalog, session):
     if isinstance(params, dict):
         meta = params.get("_meta")
         if isinstance(meta, dict) and "io.modelcontextprotocol/protocolVersion" in meta:
@@ -1445,7 +1739,7 @@ def dispatch(method, params, catalog):
             "protocolVersion": protocol,
             "capabilities": _server_capabilities(),
             "serverInfo": dict(SERVER_INFO),
-            "instructions": server_instructions(),
+            "instructions": server_instructions(session.initialize()),
         }
     if method == "server/discover":
         return {
@@ -1462,6 +1756,12 @@ def dispatch(method, params, catalog):
     if method in ("notifications/initialized", "notifications/cancelled"):
         return {}
     if method == "ping":
+        return {}
+    if method == "logging/setLevel":
+        level = params.get("level")
+        if level not in _LOG_LEVELS:
+            raise RpcError(-32602, "Invalid params")
+        session.set_level(level)
         return {}
     if method == "skills/list":
         return {
@@ -1609,28 +1909,40 @@ def main(argv=None):
 
     def send(payload):
         data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-        stdout.write(data.encode("utf-8") + b"\n")
-        stdout.flush()
+        with _STDOUT_LOCK:
+            stdout.write(data.encode("utf-8") + b"\n")
+            stdout.flush()
 
-    for raw_line in stdin:
-        if not raw_line.strip():
-            continue
-        try:
-            text = raw_line.decode("utf-8")
-            if _json_nesting_exceeded(text):
+    session = _IncidentSession(send)
+    try:
+        for raw_line in stdin:
+            if not raw_line.strip():
+                continue
+            try:
+                text = raw_line.decode("utf-8")
+                if _json_nesting_exceeded(text):
+                    send(_error(None, -32700, "Parse error"))
+                    continue
+                message = json.loads(
+                    text,
+                    parse_constant=_reject_json_constant,
+                    parse_float=_parse_finite_json_float,
+                )
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 send(_error(None, -32700, "Parse error"))
                 continue
-            message = json.loads(
-                text,
-                parse_constant=_reject_json_constant,
-                parse_float=_parse_finite_json_float,
-            )
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            send(_error(None, -32700, "Parse error"))
-            continue
-        response = handle_request(message, catalog)
-        if response is not None:
+            response = handle_request(message, catalog, session)
+            if response is None:
+                continue
             send(response)
+            method = message.get("method") if isinstance(message, dict) else None
+            if method == "initialize":
+                if "result" in response:
+                    session.start()
+            elif session.initialized:
+                session.check_new_incidents()
+    finally:
+        session.close()
     return 0
 
 

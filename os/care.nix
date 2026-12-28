@@ -65,6 +65,27 @@ let
     };
   sh = name: shWith name [ ];
   say = ''say(){ echo "$*"; echo "$(date -Is) $*" >> /persist/vps/history; }'';
+  recordIncident = ''
+    record_incident() {
+      (
+        local file=/persist/vps/incidents.jsonl tmp ts entry
+        (umask 022; mkdir -p /persist/vps) || exit 1
+        umask 077
+        # The trial rollback service can only write under /persist/vps.
+        exec 6>> /persist/vps/.incidents.lock || exit 1
+        flock -w 2 6 || exit 1
+        ts=$(date -u +%FT%TZ) || exit 1
+        entry=$(jq -nc --arg ts "$ts" --arg kind "$1" --arg summary "$2" --arg hint "$3" '{ts:$ts,kind:$kind,summary:$summary,hint:$hint}') || exit 1
+        tmp=$(mktemp "$file.$$.XXXXXX") || exit 1
+        trap 'rm -f -- "$tmp"' EXIT
+        {
+          if [ -e "$file" ]; then cat -- "$file" || exit 1; fi
+          printf '%s\n' "$entry"
+        } | tail -n 20 > "$tmp" || exit 1
+        chmod 0644 "$tmp" && mv -fT -- "$tmp" "$file"
+      ) 2>/dev/null || true
+    }
+  '';
 
   # vps-boot <system> [current|trial]: write the boot menu. Disk ids were saved at install time.
   vpsBoot = sh "vps-boot" ''
@@ -470,6 +491,7 @@ let
 
   update = shWith "vps-update" [ vpsBoot health t3Idle ] ''
     ${say}
+    ${recordIncident}
     C=${lib.escapeShellArg settings.updates.channel}; W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
     if systemctl is-active -q vps-undo; then say "an earlier update was interrupted: waiting until it is taken back"; exit 0; fi
@@ -534,6 +556,7 @@ let
     # No restart needed: switch while running. A separate timer goes back even if this program dies.
     L=''${VPS_LIMIT:-300}; echo waiting > /run/vps-switch
     systemd-run -q --collect --unit=vps-undo "$old/sw/bin/bash" -c "$old/sw/bin/sleep $((L+120)); exec 8>/run/vps-switch.lock; $old/sw/bin/flock 8; if [ \"\$($old/sw/bin/cat /run/vps-switch)\" = keep ]; then exit 0; fi; echo undoing > /run/vps-switch; $old/bin/switch-to-configuration test"
+    why="switch reported an error"
     ok=1; "$new/bin/switch-to-configuration" test || ok=0
     if [ "$ok" = 1 ]; then
       if why=$(vps-health "$L"); then
@@ -553,7 +576,10 @@ let
       echo "$key" > trying; echo "$toml" > toml.new; echo "$toml" > toml; rm -f reboot-pending
       say "updated $now to $v without restart"
     else
-      systemctl stop vps-undo || true; "$old/bin/switch-to-configuration" test || true; echo -n > broken-before; echo "$key" >> skipped; say "version $v failed (''${why:-switch reported an error}): went back to $now"; exit 1
+      systemctl stop vps-undo || true; "$old/bin/switch-to-configuration" test || true
+      why=''${why:-switch reported an error}
+      record_incident update_rollback "version $v failed ($why); reverted to $now" "Bad release was skipped automatically; no action needed."
+      echo -n > broken-before; echo "$key" >> skipped; say "version $v failed ($why): went back to $now"; exit 1
     fi'';
 
   t3update = shWith "vps-t3-update" [ t3Idle ] ''
@@ -574,6 +600,7 @@ let
 
   t3Maintain = shWith "vps-t3-maintain" [ t3Idle ] ''
     ${say}
+    ${recordIncident}
     exec 9> /run/vps-t3-update.lock; flock -n 9 || { echo "T3 update or maintenance already running"; exit 0; }
     if ! vps-t3-idle; then say "maintenance deferred: T3 active"; exit 0; fi
     days=${toString settings.maintenance.t3_retention_days}
@@ -769,7 +796,9 @@ let
           if [ "$provider_bytes" -lt 0 ]; then provider_bytes=0; fi
         fi
       done < <(phase2_paths | sort -z -n)
-      say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $(disk_free_pct)%, provider cache $start_provider to $provider_bytes bytes)"
+      free_after=$(disk_free_pct)
+      record_incident disk_guard "reclaimed $reclaimed bytes from provider caches (free $start_free% to $free_after%)" "Disk usage hit the provider cache cap; clean large build outputs or /tmp scratch files."
+      say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $free_after%, provider cache $start_provider to $provider_bytes bytes)"
     fi
 
     db=/home/agent/.t3/userdata/statev2.sqlite
@@ -907,7 +936,10 @@ let
 
   trialFailed = sh "vps-trial-failed" ''
     ${say}
-    cd /persist/vps/update || exit; key=$(cat trying); v=''${key%%:*}; echo "$key" >> skipped; rm -f /persist/vps/update/trying; say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
+    ${recordIncident}
+    cd /persist/vps/update || exit; key=$(cat trying); v=''${key%%:*}
+    record_incident boot_rollback "version $v failed to boot; reverted to previous system" "Bad release was skipped automatically; verify services and disk if unexpected."
+    echo "$key" >> skipped; rm -f /persist/vps/update/trying; say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
 
   tools = [
     vpsBoot
@@ -1051,7 +1083,13 @@ in
     backupCleanupCommand = lib.getExe (
       sh "vps-backup-report" ''
         ${say}
-        if [ "$SERVICE_RESULT" = success ]; then say "backup done"; else say "backup FAILED: see journalctl -u restic-backups-server"; fi''
+        ${recordIncident}
+        if [ "$SERVICE_RESULT" = success ]; then
+          say "backup done"
+        else
+          record_incident backup_failed "nightly restic backup failed" "Check backup disk space or remote credentials; inspect journalctl -u restic-backups-server."
+          say "backup FAILED: see journalctl -u restic-backups-server"
+        fi''
     );
   };
   systemd.services.restic-backups-server.serviceConfig = {

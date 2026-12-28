@@ -29,13 +29,15 @@ stdenvNoCC.mkDerivation {
   installCheckPhase = ''
     runHook preInstallCheck
     ${pythonEnv}/bin/python3 - "$out/bin/senormcp" "$out/share/senorvps/skills" "$out/share/senorvps/senormcp.py" <<'PY'
-    from contextlib import ExitStack, closing
+    from contextlib import ExitStack, closing, contextmanager
+    import datetime
     import hashlib
     import http.client
     import http.server
     import importlib.util
     import json
     import os
+    from pathlib import Path
     import select
     import socket
     import sqlite3
@@ -50,6 +52,13 @@ stdenvNoCC.mkDerivation {
     server_bin = sys.argv[1]
     skills_dir = sys.argv[2]
     script_path = sys.argv[3]
+    os.environ.update(
+        SENORVPS_INCIDENTS_FILE=os.devnull,
+        SENORVPS_CGROUP_EVENTS=os.devnull,
+        SENORVPS_CHECK_USER_UNITS="0",
+        SENORVPS_DISK_WARN_GB="0",
+        SENORVPS_WATCH_SEC="0",
+    )
     expected = [
         "senorvps-browser-and-screens",
         "senorvps-environment",
@@ -495,6 +504,173 @@ stdenvNoCC.mkDerivation {
     proc.stdin.close()
     code = proc.wait(timeout=10)
     assert code == 0, (code, proc.stderr.read())
+
+    @contextmanager
+    def incident_session(env):
+        with subprocess.Popen(
+            [server_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            bufsize=0, env=env,
+        ) as child:
+            request_id = 0
+            pending = []
+
+            def read_line():
+                assert select.select([child.stdout], [], [], 2)[0], "incident MCP read timed out"
+                return json.loads(child.stdout.readline())
+
+            def read():
+                return pending.pop(0) if pending else read_line()
+
+            def call(method, params=None):
+                nonlocal request_id
+                request_id += 1
+                request = {"jsonrpc": "2.0", "id": request_id, "method": method}
+                if params is not None:
+                    request["params"] = params
+                child.stdin.write(json.dumps(request).encode() + b"\n")
+                reply = read_line()
+                while reply.get("method") == "notifications/message" and "id" not in reply:
+                    pending.append(reply)
+                    reply = read_line()
+                assert reply.get("id") == request_id, reply
+                return reply
+
+            def quiet():
+                assert not pending, pending
+                assert not select.select([child.stdout], [], [], 0.25)[0], "unexpected incident notification"
+
+            try:
+                yield call, read, quiet
+            finally:
+                child.stdin.close()
+                try:
+                    assert child.wait(timeout=2) == 0, child.returncode
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+
+    def incident_tool(call, name):
+        reply = call("tools/call", {"name": name, "arguments": {}})["result"]
+        assert reply["isError"] is False, reply
+        return json.loads(reply["content"][0]["text"])
+
+    def incident_notice(read, kind):
+        reply = read()
+        assert reply["jsonrpc"] == "2.0" and reply["method"] == "notifications/message", reply
+        assert "id" not in reply, reply
+        params = reply["params"]
+        assert params["level"] == "warning" and params["logger"] == "senormcp", reply
+        data = params["data"]
+        assert data["kind"] == kind and data["caused_during_session"] is True, reply
+        assert data["summary"] and data["hint"], reply
+        return data
+
+    def atomic_text(path, text):
+        tmp = path.with_suffix(".new")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+
+    with tempfile.TemporaryDirectory() as incident_dir:
+        journal = Path(incident_dir) / "incidents.jsonl"
+        events = Path(incident_dir) / "memory.events"
+        env = dict(
+            os.environ, SENORVPS_INCIDENTS_FILE=str(journal),
+            SENORVPS_CGROUP_EVENTS=str(events), SENORVPS_WATCH_SEC="0.1",
+            SENORVPS_FLEET_CONFIG=os.devnull, SENORVPS_DISK_WARN_GB="0.000001",
+        )
+        atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
+        with incident_session(env) as (call, read, quiet):
+            init = call("initialize")["result"]
+            assert init["capabilities"]["logging"] == {}, init
+            if os.uname().machine == "aarch64":
+                suffix = (
+                    " apt table installs and auto-installed Chromium are x86_64-only for now. "
+                    "Native tools and local .deb installs work on arm64."
+                )
+            else:
+                suffix = " Use apt-get install for table packages."
+            healthy = senormcp.SERVER_INSTRUCTIONS + suffix
+            assert init["instructions"] == healthy, init
+            assert incident_tool(call, "server_info")["incidents"] == []
+            quiet()
+            atomic_text(events, "oom_kill 2\noom_group_kill 0\n")
+            oom = incident_notice(read, "oom_kill")
+            assert oom["delta"] == oom["total_since_boot"] == 2, oom
+            assert call("ping")["result"] == {}
+            quiet()
+            assert incident_tool(call, "server_info")["incidents"][0]["count"] == 2
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ts = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+        old_ts = (now - datetime.timedelta(hours=48)).isoformat()
+        recent = {"ts": ts, "kind": "update_rollback", "summary": "release reverted", "hint": "No action needed."}
+        stale = dict(recent, ts=old_ts, kind="boot_rollback")
+        journal_text = json.dumps(stale) + "\ncorrupt\n[]\n" + json.dumps(recent) + "\n"
+        atomic_text(journal, journal_text)
+        atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
+        with incident_session(env) as (call, read, quiet):
+            discovery = call("server/discover")["result"]["instructions"]
+            assert " RECENT INCIDENTS: update_rollback" in discovery, discovery
+            quiet()
+            instructions = call("initialize")["result"]["instructions"]
+            assert instructions == discovery and "boot_rollback" not in instructions, instructions
+            assert len(instructions) - len(healthy) <= 320, instructions
+            assert incident_tool(call, "server_info")["incidents"] == [recent]
+            assert incident_tool(call, "fleet_status")["incident_count"] == 1
+            quiet()
+            disk_guard = dict(recent, kind="disk_guard", summary="provider caches trimmed")
+            atomic_text(journal, journal_text + json.dumps(disk_guard) + "\n")
+            assert incident_notice(read, "disk_guard")["summary"] == disk_guard["summary"]
+
+        # With polling off, each ping runs the synchronous check. The second
+        # OOM increase must use the muted increase as its baseline.
+        with incident_session(dict(env, SENORVPS_WATCH_SEC="0")) as (call, read, quiet):
+            call("initialize")
+            assert call("logging/setLevel", {"level": "invalid"})["error"]["code"] == -32602
+            assert call("logging/setLevel", {"level": "error"})["result"] == {}
+            atomic_text(events, "oom_kill 2\noom_group_kill 1\n")
+            assert call("ping")["result"] == {}
+            quiet()
+            assert call("logging/setLevel", {"level": "warning"})["result"] == {}
+            atomic_text(events, "oom_kill 2\noom_group_kill 2\n")
+            assert call("ping")["result"] == {}
+            oom = incident_notice(read, "oom_kill")
+            assert oom["delta"] == 1 and oom["total_since_boot"] == 4, oom
+            quiet()
+
+        systemctl = Path(incident_dir) / "systemctl"
+        units = Path(incident_dir) / "failed-units"
+        units.write_text("existing.service loaded failed failed Existing\n", encoding="utf-8")
+        systemctl.write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\nprint(Path({str(units)!r}).read_text())\n",
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        unit_env = dict(
+            env, PATH=incident_dir + os.pathsep + env.get("PATH", ""),
+            XDG_RUNTIME_DIR=incident_dir, SENORVPS_CHECK_USER_UNITS="1",
+        )
+        with incident_session(unit_env) as (call, read, quiet):
+            assert "existing.service" in call("initialize")["result"]["instructions"]
+            quiet()
+            atomic_text(units, units.read_text() + "new@job.service loaded failed failed New\n")
+            assert incident_notice(read, "unit_failed")["units"] == ["new@job.service"]
+            atomic_text(units, "new@job.service loaded failed failed New\n")
+            quiet()
+
+    with mock.patch.object(senormcp.shutil, "disk_usage") as usage:
+        with mock.patch.dict(os.environ, {"SENORVPS_DISK_WARN_GB": "2.0"}):
+            usage.return_value.free = 3 * 1024 ** 3
+            sent = []
+            session = senormcp._IncidentSession(sent.append)
+            session.initialize()
+            session.start()
+            usage.return_value.free = 1024 ** 3
+            session.check_new_incidents()
+            assert incident_notice(lambda: sent.pop(0), "low_disk")["summary"] == "low free disk (/persist 1.0 GB, /tmp 1.0 GB)"
+            usage.return_value.free = 512 * 1024 ** 2
+            session.check_new_incidents()
+            assert not sent, sent
 
     def free_port():
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
