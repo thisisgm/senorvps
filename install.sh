@@ -53,6 +53,10 @@ wait_for_log() {
 
 stop_install_log() {
   if [ -n "$log_pid" ]; then
+    if [ -n "${restore_log_fd:-}" ]; then
+      { exec {restore_log_fd}>&-; } 2>/dev/null || true
+      restore_log_fd=
+    fi
     exec 1>&"$install_stdout" 2>&"$install_stderr"
     wait_for_log "$log_pid"
     log_pid=
@@ -154,11 +158,15 @@ finish_install() {
 }
 
 run_restore() {
-  local password=${RESTIC_PASSWORD:-} line restore_log_fd rc=0
+  local password=${RESTIC_PASSWORD:-} line rc=0
   if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then password=$(cat -- "$RESTIC_PASSWORD_FILE") || return; fi
+  restore_notice_file=$(mktemp) || return
   # Keep the full stream in the session log and capture only the dump notice.
   exec {restore_log_fd}>&1
-  restore_notice=$(
+  # Wait on a separate process group so the signal trap can stop the restore.
+  set -m
+  (
+    set +m
     bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
       if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
       printf '%s\n' "$line" >&"$restore_log_fd"
@@ -167,8 +175,16 @@ run_restore() {
           printf '%s\n' "$line" ;;
       esac
     done
-  ) || rc=$?
+  ) > "$restore_notice_file" &
+  restore_pid=$!
+  set +m
+  wait "$restore_pid" || rc=$?
+  restore_pid=
   exec {restore_log_fd}>&-
+  restore_log_fd=
+  restore_notice=$(<"$restore_notice_file")
+  rm -f -- "$restore_notice_file"
+  restore_notice_file=
   return "$rc"
 }
 
@@ -370,6 +386,11 @@ key_re='(^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(
 clean_key_re='^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
 
 cleanup() {
+  if [ -n "$restore_pid" ]; then
+    kill -TERM -- "-$restore_pid" 2>/dev/null || true
+    wait "$restore_pid" 2>/dev/null || true
+  fi
+  if [ -n "$restore_notice_file" ]; then rm -f -- "$restore_notice_file"; fi
   if [ -n "$toml_tmp" ]; then rm -f -- "$toml_tmp"; fi
   if [ -n "$restore_pw_file" ]; then rm -f -- "$restore_pw_file"; fi
   stop_tailscale
@@ -613,9 +634,27 @@ pick_timezone() {
 
 search_timezones() {
   local raw query entry target region='' count
+  local fallback_re='^(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Etc|Europe|Indian|Pacific)/[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$'
   local -a regions=(UTC Africa America Asia Atlantic Australia Europe Indian Pacific)
   local -a zones matches
   local -A exact=()
+
+  if [ ! -d /usr/share/zoneinfo ]; then
+    while :; do
+      prompt_line "Timezone [$timezone] (Enter to keep, or enter Region/City or UTC): " ""
+      entry=$(normalize_timezone "$reply")
+      case $entry in
+        '') return ;;
+        UTC|Etc/UTC) timezone=UTC; return ;;
+      esac
+      if [[ $entry =~ $fallback_re && $entry != *..* ]]; then
+        timezone=$entry
+        return
+      fi
+      printf "Enter a full timezone name like 'Europe/Berlin' or 'UTC'.\n" >&2
+    done
+  fi
+
   while read -r entry target; do
     case $entry in posix/*|right/*|SystemV/*) continue ;; esac
     exact[${entry,,}]=$target
@@ -1342,7 +1381,6 @@ ensure_nix() {
 
 ensure_nix_build_users() {
   local i u group users
-  # Nix can use one build user per CPU with max-jobs auto.
   users=$(getconf _NPROCESSORS_ONLN) || die "cannot count CPUs for Nix build users"
   [[ $users =~ ^[1-9][0-9]*$ ]] || die "invalid CPU count for Nix build users: $users"
   if [ "$users" -lt 8 ]; then users=8; fi
@@ -1377,7 +1415,7 @@ build_system() {
       --option sandbox true \
       --option sandbox-fallback true \
       --option build-users-group nixbld \
-      --option max-jobs auto \
+      --option max-jobs 2 \
       --option cores 0 \
       --option max-substitution-jobs 32 \
       --option http-connections 50 \
@@ -1988,6 +2026,9 @@ main() {
   toml_validation_deferred=0
   restore_script=
   restore_pw_file=
+  restore_log_fd=
+  restore_pid=
+  restore_notice_file=
   ts_pid=
   ts_log_pid=
   ts_key=
@@ -2328,8 +2369,8 @@ main() {
     ask_bool "Proceed with installation?" true
     [ "$reply_bool" = true ] || die "cancelled"
   fi
-  start_install_log
   if [ -n "$restore_repo" ]; then prepare_restore_password; fi
+  start_install_log
 
   step "install prerequisites"
   progress 0 "Install prerequisites"

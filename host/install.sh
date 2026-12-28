@@ -55,6 +55,10 @@ wait_for_log() {
 
 stop_install_log() {
   if [ -n "$log_pid" ]; then
+    if [ -n "${restore_log_fd:-}" ]; then
+      { exec {restore_log_fd}>&-; } 2>/dev/null || true
+      restore_log_fd=
+    fi
     exec 1>&"$install_stdout" 2>&"$install_stderr"
     wait_for_log "$log_pid"
     log_pid=
@@ -156,11 +160,15 @@ finish_install() {
 }
 
 run_restore() {
-  local password=${RESTIC_PASSWORD:-} line restore_log_fd rc=0
+  local password=${RESTIC_PASSWORD:-} line rc=0
   if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then password=$(cat -- "$RESTIC_PASSWORD_FILE") || return; fi
+  restore_notice_file=$(mktemp) || return
   # Keep the full stream in the session log and capture only the dump notice.
   exec {restore_log_fd}>&1
-  restore_notice=$(
+  # Wait on a separate process group so the signal trap can stop the restore.
+  set -m
+  (
+    set +m
     bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
       if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
       printf '%s\n' "$line" >&"$restore_log_fd"
@@ -169,8 +177,16 @@ run_restore() {
           printf '%s\n' "$line" ;;
       esac
     done
-  ) || rc=$?
+  ) > "$restore_notice_file" &
+  restore_pid=$!
+  set +m
+  wait "$restore_pid" || rc=$?
+  restore_pid=
   exec {restore_log_fd}>&-
+  restore_log_fd=
+  restore_notice=$(<"$restore_notice_file")
+  rm -f -- "$restore_notice_file"
+  restore_notice_file=
   return "$rc"
 }
 
@@ -343,6 +359,11 @@ EOF
 }
 
 cleanup(){
+  if [ -n "$restore_pid" ]; then
+    kill -TERM -- "-$restore_pid" 2>/dev/null || true
+    wait "$restore_pid" 2>/dev/null || true
+  fi
+  if [ -n "$restore_notice_file" ]; then rm -f -- "$restore_notice_file"; fi
   if [ -n "$download_pid" ]; then
     kill -TERM -- "-$download_pid" 2>/dev/null || true
     wait "$download_pid" 2>/dev/null || true
@@ -910,7 +931,6 @@ disk_ok() {
 
 ensure_nix_build_users() {
   local i u group users
-  # Nix can use one build user per CPU with max-jobs auto.
   users=$(getconf _NPROCESSORS_ONLN) || die "cannot count CPUs for Nix build users"
   [[ $users =~ ^[1-9][0-9]*$ ]] || die "invalid CPU count for Nix build users: $users"
   if [ "$users" -lt 8 ]; then users=8; fi
@@ -991,6 +1011,9 @@ main() {
   if [ -t 0 ]; then tty_src=/dev/fd/0; fi
   restore_pw_file=
   restore_tmp=
+  restore_log_fd=
+  restore_pid=
+  restore_notice_file=
   download_owned=0
   download_pid=
   init_install_ui
@@ -1248,7 +1271,7 @@ P
         --option sandbox true \
         --option sandbox-fallback true \
         --option build-users-group nixbld \
-        --option max-jobs auto \
+        --option max-jobs 2 \
         --option cores 0 \
         --option max-substitution-jobs 32 \
         --option http-connections 50 \
