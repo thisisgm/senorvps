@@ -84,7 +84,7 @@ let
     B=/persist/vps/boot; sys=$(readlink -f $B/trial)
     booted=$(readlink -f /run/booted-system)
     current=$(readlink -f /run/current-system)
-    [ "$booted" = "$sys" ] && [ "$current" = "$sys" ] || { echo "running system is not the trial system: stop" >&2; exit 1; }
+    if [ "$booted" != "$sys" ] || [ "$current" != "$sys" ]; then echo "running system is not the trial system: stop" >&2; exit 1; fi
     old=$(readlink -f $B/current || true)
     if [ -e "$old/init" ] && [ "$old" != "$sys" ]; then ln -sfn "$old" $B/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous; fi
     nix-env -p /nix/var/nix/profiles/system --set "$sys"; vps-boot "$sys" current
