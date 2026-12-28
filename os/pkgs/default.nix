@@ -211,7 +211,34 @@ let
         run_clean "$out/bin/c++" --version >/dev/null
         run_clean "$out/bin/gcc" --version >/dev/null
         run_clean "$out/bin/ld" --version >/dev/null
+        run_clean "$out/bin/ld" -v >/dev/null
+        run_clean "$out/bin/ld" -V >/dev/null
         run_clean "$out/bin/gcc" -shared -fPIC "$tmp/libanswer.c" -o "$tmp/libanswer.so"
+        printf '%s\n' '#define ANSWER 42' > "$tmp/answer.h"
+        run_clean "$out/bin/gcc" "$tmp/answer.h"
+        test -s "$tmp/answer.h.gch"
+        rm "$tmp/answer.h.gch"
+        run_clean "$out/bin/g++" -O2 "$tmp/answer.h"
+        test -s "$tmp/answer.h.gch"
+
+        run_clean "$out/bin/gcc" -fPIC -c "$tmp/hello.c" -o "$tmp/hello.o"
+        for flag in -v -V; do
+          run_clean "$out/bin/ld" "$flag" "$tmp/hello.o" -lc -e main -o "$tmp/ld-hello"
+          ${rawBinutils}/bin/readelf -l "$tmp/ld-hello" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"
+        done
+        run_clean "$out/bin/ld" -shared "$tmp/hello.o" -lc -o "$tmp/ld-hello.so"
+        run_clean "$out/bin/ld" --dynamic-linker /custom-loader "$tmp/hello.o" -lc -e main -o "$tmp/ld-custom"
+        ${rawBinutils}/bin/readelf -l "$tmp/ld-custom" | ${pkgs.gnugrep}/bin/grep -Fq 'Requesting program interpreter: /custom-loader]'
+        run_clean "$out/bin/gcc" -Xlinker -I -Xlinker /custom-loader "$tmp/hello.o" -o "$tmp/gcc-custom"
+        ${rawBinutils}/bin/readelf -l "$tmp/gcc-custom" | ${pkgs.gnugrep}/bin/grep -Fq 'Requesting program interpreter: /custom-loader]'
+        run_clean "$out/bin/ld" --no-dynamic-linker "$tmp/hello.o" -lc -e main -o "$tmp/ld-no-interp"
+        run_clean "$out/bin/gcc" -Wl,--no-dynamic-linker "$tmp/hello.o" -o "$tmp/gcc-no-interp"
+        for f in "$tmp/ld-no-interp" "$tmp/gcc-no-interp"; do
+          if ${rawBinutils}/bin/readelf -l "$f" | ${pkgs.gnugrep}/bin/grep -Fq INTERP; then
+            echo "cc-front: unexpected interpreter in $f" >&2
+            exit 1
+          fi
+        done
         ${rawBinutils}/bin/readelf -l "$tmp/hello" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"
         ${rawBinutils}/bin/readelf -l "$tmp/hello++" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"
         ${rawBinutils}/bin/readelf -d "$out/bin/cc-front" | ${pkgs.gnugrep}/bin/grep -Fq "no dynamic section"

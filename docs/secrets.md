@@ -4,7 +4,7 @@ SeñorVPS ships `secretspec 0.22.0`. Use it to declare the secrets a project nee
 
 ## Choose a provider
 
-From the account that runs the project, run `secretspec config global init` once and select a provider the operator can access, such as a password manager or an encrypted store. A new account has no default provider. Use `--provider <backend>` on commands that support it to select a backend for one call. Some providers require extra setup, such as a path for the file backend or sign-in for a password manager. Check which options your command accepts with `secretspec <command> --help`.
+A clean home has no provider. Ask the user which provider to use, then run `secretspec config global init --provider <uri> --profile none` from the account that runs the project. Both flags are required without a TTY. Example providers include `onepassword`, `file:/absolute/private/dir`, and `setec://<host>`. To select a provider for one command, pass `--provider <uri>`.
 
 In non-interactive or agent sessions, provide a short audit reason with `--reason` or `SECRETSPEC_REASON` when accessing secrets. Providers can require it. The reason should describe the task, for example `"Run the integration tests"`. Keep it free of secret values.
 
@@ -44,12 +44,12 @@ secretspec check --no-prompt --reason "Check the app's required secrets"
 3. Check the manifest again and run the command through `secretspec run`. The child command receives the values in its environment. Keep its output free of credentials.
 
 ```bash
-secretspec set --reason "Store the app token" APP_TOKEN < "$SECRET_FILE"
+secretspec set --reason "Store the app token" --from-file - APP_TOKEN < "$SECRET_FILE"
 secretspec check --no-prompt --reason "Verify the app token is available"
 secretspec run --reason "Run the app integration tests" -- npm test
 ```
 
-For a multiline value or exact file bytes, use `secretspec set --reason "Store the credential" --from-file - APP_TOKEN < "$SECRET_FILE"`. Add `--profile <name>` to `check`, `set`, or `run` when the project uses a separate profile.
+File ingestion preserves exact bytes, including whitespace and newlines. Add `--profile <name>` to `check`, `set`, or `run` when the project uses a separate profile.
 
 For a T3 MCP server credential, use the default `delivery: "secretRef"` and pass the returned reference to `t3_mcp_server_update`. For Tailscale enrollment, use file delivery and give the installer the path with `--tailscale-authkey-file`. Keep deployment credentials on the host that needs them.
 

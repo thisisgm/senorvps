@@ -75,6 +75,7 @@ _LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical", "alert
 _WARNING_LEVELS = _LOG_LEVELS[:4]
 _LOG_LEVEL_META = "io.modelcontextprotocol/logLevel"
 _PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
+_CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 _OOM_HINT = "Lower build/test concurrency (e.g. -j2) or split memory-heavy steps before retrying."
 _INCIDENT_CACHE_TTL = 2.0
 _INCIDENT_CACHE_LOCK = threading.Lock()
@@ -579,7 +580,7 @@ class Catalog:
             raise RpcError(-32602, "Invalid params")
         meta = self.by_uri.get(uri)
         if meta is None:
-            raise RpcError(-32602, "Invalid params")
+            raise ResourceNotFound()
         path = meta["path"]
         if not _within(meta["base"], os.path.realpath(path)):
             raise ResourceNotFound("Resource is outside its skill directory")
@@ -858,16 +859,19 @@ def _recent_failed_unit_ids(output, now, max_age_sec):
         if zone != b"UTC":
             continue
         try:
-            stamp = datetime.datetime.fromisoformat(timestamp.decode("ascii"))
+            stamp = datetime.datetime.fromisoformat(timestamp.decode("ascii")).replace(
+                tzinfo=datetime.timezone.utc
+            )
         except ValueError:
             continue
-        age = (now - stamp.replace(tzinfo=datetime.timezone.utc)).total_seconds()
+        age = (now - stamp).total_seconds()
         if 0 <= age <= max_age_sec:
-            units.append(unit.decode("ascii"))
-    return list(dict.fromkeys(units))
+            units.append((stamp, unit.decode("ascii")))
+    units.sort(key=lambda item: item[0], reverse=True)
+    return list(dict.fromkeys(unit for _, unit in units))
 
 
-def _failed_user_units(now, max_age_sec):
+def _failed_user_units(now, max_age_sec, start_probe):
     if os.environ.get("SENORVPS_CHECK_USER_UNITS", "1") == "0":
         return None
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
@@ -882,7 +886,10 @@ def _failed_user_units(now, max_age_sec):
     ]
     deadline = time.monotonic() + 0.8
     try:
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
+        proc = start_probe(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        if proc is None:
+            return None
+        with proc:
             output = bytearray()
             try:
                 while len(output) < 65536:
@@ -947,12 +954,15 @@ def _disk_incident(summary):
 
 
 class _IncidentSnapshot:
-    def __init__(self, max_age_sec=86400):
+    def __init__(self, max_age_sec, start_probe):
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.recorded = _recorded_incidents(self.now, max_age_sec)
-        self.failed_units = _failed_user_units(self.now, max_age_sec)
+        self.failed_units = _failed_user_units(self.now, max_age_sec, start_probe)
         self.oom_kills = _oom_kills()
         self.low_disk, self.disk_recovered = _disk_state()
+
+    def count(self):
+        return len(self.recorded or []) + bool(self.failed_units) + bool(self.low_disk)
 
     def recent(self):
         ts = self.now.isoformat().replace("+00:00", "Z")
@@ -964,16 +974,16 @@ class _IncidentSnapshot:
         return incidents
 
 
-def _incident_snapshot(max_age_sec=86400, *, refresh=False):
+def _incident_snapshot(max_age_sec=86400, *, refresh=False, start_probe=subprocess.Popen):
     global _incident_cache
     if _env_float("SENORVPS_WATCH_SEC", 5.0) < 0.5:
-        return _IncidentSnapshot(max_age_sec)
+        return _IncidentSnapshot(max_age_sec, start_probe)
     with _INCIDENT_CACHE_LOCK:
         if not refresh and _incident_cache is not None:
             age_limit, collected_at, snapshot = _incident_cache
             if age_limit == max_age_sec and time.monotonic() - collected_at < _INCIDENT_CACHE_TTL:
                 return snapshot
-        snapshot = _IncidentSnapshot(max_age_sec)
+        snapshot = _IncidentSnapshot(max_age_sec, start_probe)
         _incident_cache = (max_age_sec, time.monotonic(), snapshot)
         return snapshot
 
@@ -988,6 +998,8 @@ class _IncidentSession:
         self.interval = _env_float("SENORVPS_WATCH_SEC", 5.0)
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.probe_lock = threading.Lock()
+        self.probe = None
         self.thread = None
         self.protocol = None
         self.level = "warning"
@@ -1032,14 +1044,25 @@ class _IncidentSession:
 
     def close(self):
         self.stop.set()
+        with self.probe_lock:
+            if self.probe is not None:
+                self.probe.kill()
+                self.probe.wait()
         if self.thread is not None:
             self.thread.join(timeout=0.2)
+
+    def _start_probe(self, cmd, **kwargs):
+        with self.probe_lock:
+            if self.stop.is_set():
+                return None
+            self.probe = subprocess.Popen(cmd, **kwargs)
+            return self.probe
 
     def _watch(self):
         interval = min(threading.TIMEOUT_MAX, max(0.05, self.interval))
         try:
             while not self.stop.wait(interval):
-                self.check_new_incidents()
+                self.check_new_incidents(start_probe=self._start_probe)
         except BrokenPipeError:
             self.stop.set()
 
@@ -1058,8 +1081,8 @@ class _IncidentSession:
             },
         }, stop=self.stop)
 
-    def check_new_incidents(self):
-        snapshot = _incident_snapshot()
+    def check_new_incidents(self, *, start_probe=subprocess.Popen):
+        snapshot = _incident_snapshot(start_probe=start_probe)
         with self.lock:
             if snapshot.oom_kills is not None:
                 baseline = self.baseline_oom_kills
@@ -1655,7 +1678,7 @@ def fleet_status(timeout_ms=1500):
         "recommended": recommended,
         "nodes": nodes,
         "unreachable": unreachable,
-        "incident_count": len(collect_incidents()),
+        "incident_count": _incident_snapshot().count(),
     }
 
 
@@ -1738,10 +1761,12 @@ def call_tool(catalog, name, arguments):
 
 
 def _request_protocol(params, session):
-    meta = params.get("_meta") if isinstance(params, dict) else None
+    meta = params.get("_meta")
     if isinstance(meta, dict) and _PROTOCOL_META in meta:
         req_ver = meta[_PROTOCOL_META]
-        if not isinstance(req_ver, str) or req_ver not in SUPPORTED_PROTOCOLS:
+        if not isinstance(req_ver, str):
+            raise RpcError(-32602, "Invalid params")
+        if req_ver not in SUPPORTED_PROTOCOLS:
             raise RpcError(
                 -32022,
                 "Unsupported protocol version",
@@ -1781,22 +1806,26 @@ def handle_request(message, catalog, session):
         return _error(request_id, -32602, "Invalid params")
     try:
         effective_protocol = _request_protocol(params, session)
+        meta = params.get("_meta")
+        modern_request = not session.legacy_logging and effective_protocol == _REQUEST_LOGGING_PROTOCOL
+        if method != "initialize" and modern_request:
+            if (
+                not isinstance(meta, dict)
+                or _PROTOCOL_META not in meta
+                or not isinstance(meta.get(_CLIENT_CAPABILITIES_META), dict)
+            ):
+                raise RpcError(-32602, "Invalid params")
+        if modern_request and isinstance(meta, dict) and _LOG_LEVEL_META in meta:
+            if meta[_LOG_LEVEL_META] not in _LOG_LEVELS:
+                raise RpcError(-32602, "Invalid params")
         if method != "initialize":
             session.ensure_baseline()
-        meta = params.get("_meta")
-        if (
-            not session.legacy_logging
-            and effective_protocol == _REQUEST_LOGGING_PROTOCOL
-            and isinstance(meta, dict)
-            and _LOG_LEVEL_META in meta
-        ):
-            level = meta[_LOG_LEVEL_META]
-            if not isinstance(level, str) or level not in _LOG_LEVELS:
-                raise RpcError(-32602, "Invalid params")
-        result = dispatch(method, params, catalog, session)
+        result = dispatch(method, params, catalog, session, effective_protocol)
     except RpcError as error:
         if not has_id:
             return None
+        if isinstance(error, ResourceNotFound) and effective_protocol == _REQUEST_LOGGING_PROTOCOL:
+            return _error(request_id, -32602, error.message)
         return _error(request_id, error.code, error.message, error.data)
     except Exception as error:  # Keep server alive on unexpected failures.
         print("senormcp: internal error: %s" % (error,), file=sys.stderr)
@@ -1806,8 +1835,7 @@ def handle_request(message, catalog, session):
     if not has_id:
         return None
     if (
-        not session.legacy_logging
-        and effective_protocol == _REQUEST_LOGGING_PROTOCOL
+        modern_request
         and method not in ("initialize", "server/discover")
         and isinstance(meta, dict)
         and meta.get(_LOG_LEVEL_META) in _WARNING_LEVELS
@@ -1816,10 +1844,7 @@ def handle_request(message, catalog, session):
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
-def dispatch(method, params, catalog, session):
-    _request_protocol(params, session)
-    if method != "initialize":
-        session.ensure_baseline()
+def dispatch(method, params, catalog, session, effective_protocol):
     if method == "initialize":
         protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
         if not isinstance(protocol, str):
@@ -1848,6 +1873,8 @@ def dispatch(method, params, catalog, session):
     if method in ("notifications/initialized", "notifications/cancelled"):
         return {}
     if method == "ping":
+        if not session.legacy_logging or effective_protocol == _REQUEST_LOGGING_PROTOCOL:
+            raise RpcError(-32601, "Method not found")
         return {}
     if method == "logging/setLevel":
         if not session.legacy_logging:
@@ -1870,7 +1897,7 @@ def dispatch(method, params, catalog, session):
             raise RpcError(-32602, "Invalid params")
         skill = catalog.by_entry_uri.get(uri)
         if skill is None:
-            raise RpcError(-32602, "Invalid params")
+            raise ResourceNotFound()
         return {
             "resultType": "complete",
             "skill": catalog.public_skill(skill),

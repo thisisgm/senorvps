@@ -13,16 +13,30 @@
 #error "SHIM_FALLBACK is required for SHIM_HOME"
 #endif
 
+static int same_file(const struct stat *target, const char *path) {
+  struct stat other;
+  return stat(path, &other) == 0 &&
+         other.st_dev == target->st_dev && other.st_ino == target->st_ino;
+}
+
 static int is_self(const char *path) {
-  struct stat self;
   struct stat target;
-  if (stat("/proc/self/exe", &self) != 0) return 0;
+  return stat(path, &target) == 0 && same_file(&target, "/proc/self/exe");
+}
+
+static int is_python_shim(const char *path, const char *home) {
+  struct stat target;
   if (stat(path, &target) != 0) return 0;
-  return self.st_dev == target.st_dev && self.st_ino == target.st_ino;
+  if (same_file(&target, "/proc/self/exe")) return 1;
+  char shim[strlen(home) + sizeof("/.local/bin/python3")];
+  snprintf(shim, sizeof shim, "%s/.local/bin/python", home);
+  if (same_file(&target, shim)) return 1;
+  snprintf(shim, sizeof shim, "%s/.local/bin/python3", home);
+  return same_file(&target, shim);
 }
 
 int main(int argc, char **argv) {
-  (void)argc;
+  if (argc < 1 || !argv[0]) return 127;
   const char *home = getenv("HOME");
   if (home && *home) {
     int is_python = strcmp(SHIM_NAME, "python") == 0 || strcmp(SHIM_NAME, "python3") == 0;
@@ -31,7 +45,7 @@ int main(int argc, char **argv) {
     if (path) {
       if (is_python) {
         snprintf(path, cap, "%s/.local/share/python/bin/%s", home, SHIM_NAME);
-        if (access(path, X_OK) == 0 && !is_self(path)) {
+        if (access(path, X_OK) == 0 && !is_python_shim(path, home)) {
           argv[0] = path;
           execv(path, argv);
         }
@@ -89,6 +103,7 @@ static char *runtime_socket(void) {
 }
 
 int main(int argc, char **argv) {
+  if (argc < 1 || !argv[0]) return 127;
   const char *a1 = argc > 1 ? argv[1] : "";
   const char *a2 = argc > 2 ? argv[2] : "";
   if (!bypass(a1, a2)) {

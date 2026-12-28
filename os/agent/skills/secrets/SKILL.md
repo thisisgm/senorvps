@@ -6,7 +6,7 @@ description: Manage project secrets with secretspec, request missing values thro
 # Secrets
 
 ## Set up the provider once
-- A clean home has no provider backend yet: configure one once with `secretspec config global init`, or pass `--provider <backend>` to commands (for example `age`, `file`, `dotenv`, `onepassword`, or `setec`). Without this, commands fail with `No provider backend configured`.
+- A clean home has no provider. Ask the user which provider to use, then run `secretspec config global init --provider <uri> --profile none`. Both flags are required without a TTY. Examples include `onepassword`, `file:/absolute/private/dir`, and `setec://<host>`. To select a provider for one command, pass `--provider <uri>`.
 - Keep secret declarations in `secretspec.toml`, which is safe to commit. Secret values stay in the configured provider and never in git, `.env` files, logs, or chat.
 - `secretspec init` creates the declarations in `secretspec.toml`. To migrate values from an existing `.env`, use `secretspec import dotenv://.env`.
 - Secretspec 0.22.0 enforces an audit access reason for non-interactive and agent runs when the provider requires one. Pass `--reason "<why>"` or set `SECRETSPEC_REASON="<why>"`.
@@ -19,5 +19,5 @@ description: Manage project secrets with secretspec, request missing values thro
 - Never `cat`, `echo`, `printenv`, or log secret values into context, files, or command arguments.
 
 ## Store and run
-- Store a secret delivered as a file without reading it into context using `secretspec set --reason "<why>" <NAME> < "$SECRET_FILE"`, or write it to the configured provider.
+- Preserve exact bytes, including whitespace and newlines, with `secretspec set --reason "<why>" --from-file - <NAME> < "$SECRET_FILE"`.
 - Run commands that need secrets with `secretspec run --reason "<why>" -- <cmd>`, adding `--profile <name>` when the project defines profiles.

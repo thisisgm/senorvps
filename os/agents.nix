@@ -221,7 +221,11 @@ let
       old=$HOME/.local/bin/corepack
       if [ -f "$old" ] && [ ! -L "$old" ] && grep -q 'node/bin/corepack' "$old"; then rm -f -- "$old"; fi
       w "$sp" npm "export npm_config_prefix=\"\''${npm_config_prefix:-\$HOME/.local}\"; exec $n/bin/npm \"\$@\""
-      w "$sp" corepack "if [ \"\$1\" = enable ]; then shift; exec $n/bin/corepack enable --install-directory \"\$HOME/.local/bin\" \"\$@\"; fi; exec $n/bin/corepack \"\$@\""
+      if [ -x "$n/bin/corepack" ]; then
+        w "$sp" corepack "if [ \"\$1\" = enable ]; then shift; exec $n/bin/corepack enable --install-directory \"\$HOME/.local/bin\" \"\$@\"; fi; exec $n/bin/corepack \"\$@\""
+      elif [ -f "$sp/corepack" ] && [ ! -L "$sp/corepack" ] && grep -q 'node/bin/corepack' "$sp/corepack"; then
+        rm -f -- "$sp/corepack"
+      fi
       py=$HOME/.local/share/python
       [ -x "$py/bin/python3" ] || uv venv --quiet --seed -p 3.13 "$py"
       # Python packages of apt that are not on PyPI
@@ -561,7 +565,7 @@ in
         vps.coreutils
         vps.agent-browser
         vps.senormcp
-        vps.secretspec
+        vps.screens
         (rustShim "cargo")
         (rustShim "rustc")
         (rustShim "rustup")

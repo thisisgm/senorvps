@@ -21,7 +21,14 @@ FILES = {
     'lib/t3os/wait_button.py': ('wait_button.py', [('"libX11.so.6"', f'"{libx11}"')]),
     'lib/t3os/agent-shell.sh': ('agent-shell.sh', [
         # agents would otherwise share one agent-browser window
-        ('unset _t3os_key _t3os_display', '[[ -z $_t3os_key ]] || export AGENT_BROWSER_SESSION="$_t3os_key"\nunset _t3os_key _t3os_display')]),
+        ('unset _t3os_key _t3os_display',
+         '_t3os_key=${_t3os_key:-${OPENCODE_SESSION_ID:-${T3_THREAD_ID:-${PI_SESSION_ID:-}}}}\n'
+         'if [[ -n $_t3os_key && ! $_t3os_key =~ ^[a-zA-Z0-9_-]{1,64}$ ]]; then\n'
+         '  _t3os_key=$(printf "%s" "$_t3os_key" | sha256sum)\n'
+         '  _t3os_key=key-${_t3os_key:0:32}\n'
+         'fi\n'
+         '[[ -z $_t3os_key ]] || export AGENT_BROWSER_SESSION="$_t3os_key"\n'
+         'unset _t3os_key _t3os_display')]),
     'bin/google-chrome': ('google-chrome', [
         ('exec /usr/bin/google-chrome-stable "$@"', 'command -v chromium >/dev/null || exec vps-first-use chromium "$@"\nexec chromium "$@"')]),
 }

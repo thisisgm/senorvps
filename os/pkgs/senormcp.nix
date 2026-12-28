@@ -53,6 +53,16 @@ stdenvNoCC.mkDerivation {
     server_bin = sys.argv[1]
     skills_dir = sys.argv[2]
     script_path = sys.argv[3]
+    protocol_meta = "io.modelcontextprotocol/protocolVersion"
+    capabilities_meta = "io.modelcontextprotocol/clientCapabilities"
+    modern_meta = {protocol_meta: "2026-07-28", capabilities_meta: {}}
+    legacy_protocol = {"protocolVersion": "2025-11-25"}
+
+    def request_params(method, params, modern):
+        if method == "initialize" or not modern:
+            return params
+        return {"_meta": modern_meta, **(params or {})}
+
     os.environ.update(
         SENORVPS_INCIDENTS_FILE=os.devnull,
         SENORVPS_CGROUP_EVENTS=os.devnull,
@@ -212,10 +222,11 @@ stdenvNoCC.mkDerivation {
             raise AssertionError("server closed stdout early: " + proc.stderr.read())
         return json.loads(line)
 
-    def rpc(method, params=None):
+    def rpc(method, params=None, *, modern=True):
         global counter
         counter += 1
         message = {"jsonrpc": "2.0", "id": counter, "method": method}
+        params = request_params(method, params, modern)
         if params is not None:
             message["params"] = params
         send(message)
@@ -245,9 +256,16 @@ stdenvNoCC.mkDerivation {
     assert dskill["directoryRead"] is False, dcaps
 
     for bad_method in ("server/discover", "skills/list"):
+        assert rpc(bad_method, modern=False)["error"]["code"] == -32602
+        for bad_meta in (
+            [], {}, {capabilities_meta: {}}, {protocol_meta: "2026-07-28"},
+            {**modern_meta, capabilities_meta: []}, {**modern_meta, protocol_meta: 42},
+        ):
+            bad_params = rpc(bad_method, {"_meta": bad_meta})
+            assert bad_params["error"]["code"] == -32602, bad_params
         bad_version = rpc(
             bad_method,
-            {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}},
+            {"_meta": {**modern_meta, protocol_meta: "1900-01-01"}},
         )
         assert bad_version["error"]["code"] == -32022, bad_version
         assert "2026-07-28" in bad_version["error"]["data"]["supported"], bad_version
@@ -297,10 +315,10 @@ stdenvNoCC.mkDerivation {
         for term in required_terms:
             assert term in instructions, (label, term, instructions)
 
-    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {"_meta": modern_meta}})
     proc.stdin.write("\n")
     proc.stdin.flush()
-    assert rpc("ping")["result"] == {}
+    assert rpc("ping")["error"]["code"] == -32601
 
     legacy_init = rpc(
         "initialize",
@@ -312,6 +330,7 @@ stdenvNoCC.mkDerivation {
     )
     assert legacy_init["result"]["protocolVersion"] == "2025-11-25", legacy_init
     assert legacy_init["result"]["capabilities"]["logging"] == {}, legacy_init
+    assert rpc("ping", modern=False)["result"] == {}
     no_version_init = rpc(
         "initialize",
         {
@@ -491,12 +510,12 @@ stdenvNoCC.mkDerivation {
     )
     assert surrogate_reply["result"]["resultType"] == "complete", surrogate_reply
     assert surrogate_reply["result"]["isError"] is True, surrogate_reply
-    assert rpc("ping")["result"] == {}
+    assert rpc("tools/list")["result"]["tools"]
 
     send_raw('{"jsonrpc":"2.0","id":' + "9" * 5000 + ',"method":"ping"}')
     big_id_reply = read_response()
     assert big_id_reply["error"]["code"] == -32700, big_id_reply
-    assert rpc("ping")["result"] == {}
+    assert rpc("tools/list")["result"]["tools"]
 
     send_raw(
         '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":'
@@ -506,14 +525,14 @@ stdenvNoCC.mkDerivation {
     )
     deep_reply = read_response()
     assert deep_reply["error"]["code"] == -32700, deep_reply
-    assert rpc("ping")["result"] == {}
+    assert rpc("tools/list")["result"]["tools"]
 
     proc.stdin.close()
     code = proc.wait(timeout=10)
     assert code == 0, (code, proc.stderr.read())
 
     @contextmanager
-    def incident_session(env):
+    def incident_session(env, *, modern=True):
         with subprocess.Popen(
             [server_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             bufsize=0, env=env,
@@ -528,6 +547,7 @@ stdenvNoCC.mkDerivation {
                 nonlocal request_id
                 request_id += 1
                 request = {"jsonrpc": "2.0", "id": request_id, "method": method}
+                params = request_params(method, params, modern)
                 if params is not None:
                     request["params"] = params
                 child.stdin.write(json.dumps(request).encode() + b"\n")
@@ -583,8 +603,6 @@ stdenvNoCC.mkDerivation {
         )
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
         log_level = "io.modelcontextprotocol/logLevel"
-        protocol_meta = "io.modelcontextprotocol/protocolVersion"
-        legacy_protocol = {"protocolVersion": "2025-11-25"}
         with incident_session(env) as (call, read, quiet, send_request):
             init = call("initialize")["result"]
             assert init["protocolVersion"] == "2026-07-28", init
@@ -602,24 +620,24 @@ stdenvNoCC.mkDerivation {
             assert call("logging/setLevel", {"level": "warning"})["error"]["code"] == -32601
             atomic_text(events, "oom_kill 2\noom_group_kill 1\n")
             quiet()
-            assert call("ping")["result"] == {}
-            assert call("ping", {"_meta": {log_level: "error"}})["result"] == {}
+            tools = call("tools/list")["result"]
+            assert call("tools/list", {"_meta": {**modern_meta, log_level: "error"}})["result"] == tools
             for bad_level in ("invalid", 123, None):
-                reply = call("ping", {"_meta": {log_level: bad_level}})
+                reply = call("tools/list", {"_meta": {**modern_meta, log_level: bad_level}})
                 assert reply["error"]["code"] == -32602, reply
-            assert call("ping", {"_meta": {"logLevel": "warning"}})["result"] == {}
+            assert call("tools/list", {"_meta": {**modern_meta, "logLevel": "warning"}})["result"] == tools
             quiet()
             status = incident_tool(call, "server_info")
             assert status["oom_kills_since_boot"] == 2 and status["incidents"] == [], status
-            ping_id = send_request("ping", {"_meta": {log_level: "warning"}})
+            tools_id = send_request("tools/list", {"_meta": {**modern_meta, log_level: "warning"}})
             oom = incident_notice(read, "oom_kill")
             assert oom["delta"] == oom["total_since_boot"] == 2, oom
-            assert read() == {"jsonrpc": "2.0", "id": ping_id, "result": {}}
-            assert call("ping", {"_meta": {log_level: "debug"}})["result"] == {}
+            assert read() == {"jsonrpc": "2.0", "id": tools_id, "result": tools}
+            assert call("tools/list", {"_meta": {**modern_meta, log_level: "debug"}})["result"] == tools
             quiet()
 
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
-        with incident_session(env) as (call, read, quiet, _):
+        with incident_session(env, modern=False) as (call, read, quiet, _):
             init = call("initialize", legacy_protocol)["result"]
             assert init["protocolVersion"] == "2025-11-25", init
             assert init["capabilities"]["logging"] == {}, init
@@ -643,10 +661,7 @@ stdenvNoCC.mkDerivation {
 
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
         atomic_text(journal, "")
-        opt_meta = {
-            protocol_meta: "2026-07-28",
-            log_level: "warning",
-        }
+        opt_meta = {**modern_meta, log_level: "warning"}
         stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds"
         ).replace("+00:00", "Z")
@@ -690,13 +705,21 @@ stdenvNoCC.mkDerivation {
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
         atomic_text(journal, "")
         with incident_session(env) as (call, read, quiet, send_request):
-            assert call("ping")["result"] == {}
+            tools = call("tools/list")["result"]
             atomic_text(events, "oom_kill 4\noom_group_kill 2\n")
-            ping_id = send_request("ping", {"_meta": {log_level: "warning"}})
+            tools_id = send_request("tools/list", {"_meta": opt_meta})
             oom = incident_notice(read, "oom_kill")
             assert oom["delta"] == oom["total_since_boot"] == 4, oom
-            assert read() == {"jsonrpc": "2.0", "id": ping_id, "result": {}}
+            assert read() == {"jsonrpc": "2.0", "id": tools_id, "result": tools}
             quiet()
+
+        atomic_text(journal, "".join(
+            json.dumps(dict(recorded, summary=f"Backup failure {index}")) + "\n"
+            for index in range(20)
+        ))
+        with incident_session(env) as (call, _, _, _):
+            assert len(incident_tool(call, "server_info")["incidents"]) == 10
+            assert incident_tool(call, "fleet_status")["incident_count"] == 20
 
         atomic_text(events, "oom_kill 6\noom_group_kill 3\n")
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -715,8 +738,12 @@ stdenvNoCC.mkDerivation {
             stamp = (now - age).strftime("%a %Y-%m-%d %H:%M:%S UTC")
             return f"Id={name}\nStateChangeTimestamp={stamp}\n\n"
 
-        unit_text = failed_unit("recent.service", datetime.timedelta(hours=1)) + failed_unit(
-            "stale.service", datetime.timedelta(days=7)
+        unit_text = "".join(
+            failed_unit(name, datetime.timedelta(hours=hours))
+            for name, hours in (
+                ("fourth.service", 4), ("stale.service", 168), ("second.service", 2),
+                ("recent.service", 1), ("third.service", 3),
+            )
         )
         atomic_text(units, unit_text)
         systemctl.write_text(
@@ -724,8 +751,9 @@ stdenvNoCC.mkDerivation {
             "[ \"$*\" = '--user show * --state=failed -p Id -p StateChangeTimestamp --no-pager' ] || exit 2\n"
             "[ \"$LC_ALL\" = C ] && [ \"$TZ\" = UTC ] || exit 2\n"
             "if [ -f \"$SENORVPS_TEST_UNIT_HANG\" ]; then\n"
-            "    : > \"$SENORVPS_TEST_UNIT_STARTED\"\n"
-            "    exec sleep 1\n"
+            "    printf '%s\\n' \"$$\" > \"$SENORVPS_TEST_UNIT_STARTED.tmp\"\n"
+            "    mv \"$SENORVPS_TEST_UNIT_STARTED.tmp\" \"$SENORVPS_TEST_UNIT_STARTED\"\n"
+            "    exec sleep 30\n"
             "fi\n"
             "exec cat \"$SENORVPS_TEST_UNIT_FIXTURE\"\n",
             encoding="utf-8",
@@ -737,8 +765,8 @@ stdenvNoCC.mkDerivation {
             SENORVPS_TEST_UNIT_FIXTURE=str(units), SENORVPS_TEST_UNIT_HANG=str(hang),
             SENORVPS_TEST_UNIT_STARTED=str(started),
         )
-        with incident_session(dict(unit_env, SENORVPS_DISK_WARN_GB="1000000")) as (call, read, quiet, _):
-            discovery = call("server/discover")["result"]
+        with incident_session(dict(unit_env, SENORVPS_DISK_WARN_GB="1000000"), modern=False) as (call, read, quiet, _):
+            discovery = call("server/discover", {"_meta": modern_meta})["result"]
             assert discovery["instructions"] == healthy, discovery
             assert discovery["cacheScope"] == "public" and discovery["ttlMs"] == 300000, discovery
             instructions = call("initialize", legacy_protocol)["result"]["instructions"]
@@ -748,7 +776,9 @@ stdenvNoCC.mkDerivation {
             assert len(instructions) - len(healthy) <= 320, instructions
             status = incident_tool(call, "server_info")
             recorded, unit, disk = status["incidents"]
-            assert recorded == recent and unit["units"] == ["recent.service"], status
+            assert recorded == recent and unit["units"] == [
+                "recent.service", "second.service", "third.service",
+            ], status
             assert disk["kind"] == "low_disk", status
             assert status["oom_kills_since_boot"] == 6, status
             assert incident_tool(call, "fleet_status")["incident_count"] == 3
@@ -760,26 +790,41 @@ stdenvNoCC.mkDerivation {
             assert incident_notice(read, "unit_failed")["units"] == ["new@job.service"]
             quiet()
 
-        with incident_session(unit_env) as (call, read, _, send_request):
-            call("initialize", legacy_protocol)
-            hang.touch()
-            deadline = time.monotonic() + 2
-            while not started.exists() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert started.exists(), "watcher did not enter the slow systemctl fixture"
-            begin = time.monotonic()
-            ping_ids = [send_request("ping") for _ in range(6)]
-            for ping_id in ping_ids:
-                assert read() == {"jsonrpc": "2.0", "id": ping_id, "result": {}}
-            elapsed = time.monotonic() - begin
-            assert elapsed < 0.5, elapsed
+        try:
+            with incident_session(unit_env, modern=False) as (call, read, _, send_request):
+                call("initialize", legacy_protocol)
+                hang.touch()
+                deadline = time.monotonic() + 2
+                while not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert started.exists(), "watcher did not enter the slow systemctl fixture"
+                probe_pid = int(started.read_text())
+                assert Path(f"/proc/{probe_pid}").exists()
+                begin = time.monotonic()
+                ping_ids = [send_request("ping") for _ in range(6)]
+                for ping_id in ping_ids:
+                    assert read() == {"jsonrpc": "2.0", "id": ping_id, "result": {}}
+                elapsed = time.monotonic() - begin
+                assert elapsed < 0.5, elapsed
+            assert not Path(f"/proc/{probe_pid}").exists(), "systemctl probe survived stdin EOF"
+        except BaseException:
+            if started.exists():
+                try:
+                    os.kill(int(started.read_text()), 9)
+                except ProcessLookupError:
+                    pass
+            raise
 
         with subprocess.Popen(
             [server_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env=env,
         ) as child:
             child.stdout.close()
-            child.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+            closed_pipe_request = {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                "params": {"_meta": modern_meta},
+            }
+            child.stdin.write(json.dumps(closed_pipe_request).encode() + b"\n")
             assert child.wait(timeout=2) == 0, child.returncode
             assert child.stderr.read() == b""
 
@@ -1081,9 +1126,10 @@ stdenvNoCC.mkDerivation {
             tproc.stdin.write(json.dumps(message) + "\n")
             tproc.stdin.flush()
 
-        def trpc(method, params=None):
+        def trpc(method, params=None, *, modern=True):
             tid[0] += 1
             message = {"jsonrpc": "2.0", "id": tid[0], "method": method}
+            params = request_params(method, params, modern)
             if params is not None:
                 message["params"] = params
             tsend(message)
@@ -1106,7 +1152,17 @@ stdenvNoCC.mkDerivation {
             for method in ("skills/get", "resources/read"):
                 reply = trpc(method, {"uri": bad_uri})
                 assert reply["error"]["code"] == -32602, (method, bad_uri, reply)
-        assert trpc("ping")["result"] == {}
+        good_resource = Path(good_dir) / "SKILL.md"
+        good_uri = {"uri": tlisted[0]["uri"]}
+        assert trpc("resources/read", good_uri)["result"]["contents"]
+        good_resource.write_text("Changed after indexing.\n", encoding="utf-8")
+        assert trpc("resources/read", good_uri)["error"]["code"] == -32602
+        assert trpc("initialize", legacy_protocol)["result"]["protocolVersion"] == "2025-11-25"
+        assert trpc("resources/read", good_uri, modern=False)["error"]["code"] == -32002
+        good_resource.unlink()
+        assert trpc("resources/read", good_uri, modern=False)["error"]["code"] == -32002
+        assert trpc("initialize")["result"]["protocolVersion"] == "2026-07-28"
+        assert trpc("resources/read", good_uri)["error"]["code"] == -32602
         tproc.stdin.close()
         tcode = tproc.wait(timeout=10)
         terr = tproc.stderr.read()
@@ -1256,7 +1312,11 @@ stdenvNoCC.mkDerivation {
                         "jsonrpc": "2.0",
                         "id": fid,
                         "method": "tools/call",
-                        "params": {"name": "fleet_status", "arguments": {"timeout_ms": timeout_ms}},
+                        "params": {
+                            "_meta": modern_meta,
+                            "name": "fleet_status",
+                            "arguments": {"timeout_ms": timeout_ms},
+                        },
                     }
                     fproc.stdin.write(json.dumps(message) + "\n")
                     fproc.stdin.flush()

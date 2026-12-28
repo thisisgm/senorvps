@@ -85,6 +85,7 @@ in
           };
           permissions.allow = [
             "mcp__senormcp__*"
+            "mcp__desktop__*"
             "Skill(mcp__senormcp__*)"
           ];
           # bash skips BASH_ENV when a command has a heredoc from Claude; this makes each command read it

@@ -97,6 +97,17 @@ static int header_lang(const char *lang) {
   return n > 7 && strcmp(lang + n - 7, "-header") == 0;
 }
 
+static int header_file(const char *path) {
+  static const char *const suffixes[] = {
+    ".h", ".hh", ".H", ".hp", ".hxx", ".hpp", ".HPP", ".h++", ".tcc",
+  };
+  const char *suffix = strrchr(path, '.');
+  if (!suffix) return 0;
+  for (unsigned k = 0; k < sizeof suffixes / sizeof *suffixes; k++)
+    if (strcmp(suffix, suffixes[k]) == 0) return 1;
+  return 0;
+}
+
 static int value_option(const char *a) {
   static const char *const names[] = {
     "-Xlinker",    "-Xassembler", "-Xpreprocessor", "-o",          "-MF",
@@ -115,16 +126,16 @@ static int compile_only(int argc, char **argv) {
     "-c", "-S", "-E", "-M", "-MM", "--version", "-dumpmachine", "-dumpversion",
     "-dumpfullversion", "-dumpspecs",
   };
+  const char *language = "none";
   int input = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     if (strcmp(a, "-x") == 0) {
-      if (i + 1 < argc && header_lang(argv[i + 1])) return 1;
-      if (i + 1 < argc) i++;
+      if (i + 1 < argc) language = argv[++i];
       continue;
     }
     if (strncmp(a, "-x", 2) == 0 && a[2] != '\0') {
-      if (header_lang(a + 2)) return 1;
+      language = a + 2;
       continue;
     }
     if (value_option(a)) {
@@ -133,7 +144,6 @@ static int compile_only(int argc, char **argv) {
     }
     for (unsigned k = 0; k < sizeof flags / sizeof *flags; k++)
       if (strcmp(a, flags[k]) == 0) return 1;
-    if (strcmp(a, "-v") == 0 && argc == 2) return 1;
     if (strncmp(a, "-print-", 7) == 0 || strncmp(a, "--print-", 8) == 0) return 1;
     if (strncmp(a, "-l", 2) == 0) {
       input = 1;
@@ -145,7 +155,8 @@ static int compile_only(int argc, char **argv) {
       continue;
     }
     if (a[0] == '-' && a[1] != '\0') continue;
-    input = 1;
+    if (!header_lang(language) && !(strcmp(language, "none") == 0 && header_file(a)))
+      input = 1;
   }
   return !input;
 }
@@ -173,10 +184,46 @@ static int exec_wrapper(const char *name, int is_ld, char **argv) {
 
 static int version_query(const char *a) {
   return strcmp(a, "--version") == 0 || strcmp(a, "-dumpversion") == 0 ||
-         strcmp(a, "-dumpmachine") == 0 || strcmp(a, "-dumpfullversion") == 0;
+         strcmp(a, "-dumpmachine") == 0 || strcmp(a, "-dumpfullversion") == 0 ||
+         strcmp(a, "-v") == 0 || strcmp(a, "-V") == 0;
 }
 
-static int fast_compiler(const char *name, int is_ld, const char *raw, int argc, char **argv) {
+static int interpreter_option(const char *option, size_t len) {
+  static const char *const names[] = {
+    "--dynamic-linker", "-dynamic-linker", "--no-dynamic-linker",
+  };
+  if (len >= 2 && strncmp(option, "-I", 2) == 0) return 1;
+  for (unsigned k = 0; k < sizeof names / sizeof *names; k++) {
+    size_t n = strlen(names[k]);
+    if (len >= n && strncmp(option, names[k], n) == 0 &&
+        (len == n || option[n] == '='))
+      return 1;
+  }
+  return 0;
+}
+
+static int explicit_interpreter(int is_ld, int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    const char *arg = argv[i];
+    if (is_ld) {
+      if (interpreter_option(arg, strlen(arg))) return 1;
+    } else if (strncmp(arg, "-Wl,", 4) == 0) {
+      const char *option = arg + 4;
+      for (;;) {
+        size_t len = strcspn(option, ",");
+        if (interpreter_option(option, len)) return 1;
+        if (!option[len]) break;
+        option += len + 1;
+      }
+    } else if (strcmp(arg, "-Xlinker") == 0 && i + 1 < argc) {
+      const char *option = argv[++i];
+      if (interpreter_option(option, strlen(option))) return 1;
+    }
+  }
+  return 0;
+}
+
+static int fast_compiler(const char *name, const char *raw, int argc, char **argv) {
   if (argc == 2 && version_query(argv[1])) {
     argv[0] = (char *)raw;
     execv(raw, argv);
@@ -185,9 +232,11 @@ static int fast_compiler(const char *name, int is_ld, const char *raw, int argc,
   int link = !compile_only(argc, argv);
   size_t extra = 5 + (link ? 3 : 0);
   char **out = malloc(((size_t)argc + extra + 1) * sizeof *out);
-  if (!out) return exec_wrapper(name, is_ld, argv);
+  if (!out) return exec_wrapper(name, 0, argv);
   size_t j = 0;
   out[j++] = (char *)raw;
+  if (link && !explicit_interpreter(0, argc, argv))
+    out[j++] = "-Wl,--dynamic-linker=" DYNAMIC_LINKER;
   for (int i = 1; i < argc; i++) out[j++] = argv[i];
   out[j++] = "-B" RAW_BINUTILS_BIN;
   out[j++] = "-B" GLIBC_LIB;
@@ -197,7 +246,6 @@ static int fast_compiler(const char *name, int is_ld, const char *raw, int argc,
   if (link) {
     out[j++] = "-L" GLIBC_LIB;
     out[j++] = "-L" GCC_LIB;
-    out[j++] = "-Wl,--dynamic-linker=" DYNAMIC_LINKER;
   }
   out[j] = NULL;
   execv(raw, out);
@@ -205,27 +253,29 @@ static int fast_compiler(const char *name, int is_ld, const char *raw, int argc,
 }
 
 static int fast_ld(const char *name, int argc, char **argv) {
-  static const char *const no_linker[] = {
-    "--version", "-v", "-V", "--help", "-r", "--relocatable", "-shared", "--shared",
-  };
-  int skip = 0;
-  for (int i = 1; i < argc && !skip; i++)
-    for (unsigned k = 0; k < sizeof no_linker / sizeof *no_linker; k++)
-      if (strcmp(argv[i], no_linker[k]) == 0) {
-        skip = 1;
-        break;
-      }
-  if (skip) {
+  if (argc == 2 && (version_query(argv[1]) || strcmp(argv[1], "--help") == 0)) {
     argv[0] = (char *)RAW_LD;
     execv(RAW_LD, argv);
     return 127;
   }
-  char **out = malloc(((size_t)argc + 2) * sizeof *out);
+  static const char *const no_interpreter[] = {
+    "--version", "--help", "-r", "--relocatable", "-shared", "--shared",
+  };
+  int inject = !explicit_interpreter(1, argc, argv);
+  for (int i = 1; i < argc && inject; i++)
+    for (unsigned k = 0; k < sizeof no_interpreter / sizeof *no_interpreter; k++)
+      if (strcmp(argv[i], no_interpreter[k]) == 0) {
+        inject = 0;
+        break;
+      }
+  char **out = malloc(((size_t)argc + 4) * sizeof *out);
   if (!out) return exec_wrapper(name, 1, argv);
   size_t j = 0;
   out[j++] = (char *)RAW_LD;
+  if (inject) out[j++] = "--dynamic-linker=" DYNAMIC_LINKER;
   for (int i = 1; i < argc; i++) out[j++] = argv[i];
-  out[j++] = "--dynamic-linker=" DYNAMIC_LINKER;
+  out[j++] = "-L" GLIBC_LIB;
+  out[j++] = "-L" GCC_LIB;
   out[j] = NULL;
   execv(RAW_LD, out);
   return 127;
@@ -246,5 +296,5 @@ int main(int argc, char **argv) {
   if (!is_gcc && !is_gxx) return exec_wrapper(name, 0, argv);
   if (wrapper_env_polluted() || dangerous_args(argc, argv))
     return exec_wrapper(name, 0, argv);
-  return fast_compiler(name, 0, is_gxx ? RAW_GXX : RAW_GCC, argc, argv);
+  return fast_compiler(name, is_gxx ? RAW_GXX : RAW_GCC, argc, argv);
 }
