@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title description">
+  <title id="title">SeñorVPS vs t3OS 0.0.8 benchmarks</title>
+  <desc id="description">SeñorVPS passed 78 of 78 first-try tasks, compared with 56 for t3OS. In a separate five-task suite, estimated token use fell 46%, about 40% net. The chart shows median speedups on a logarithmic scale from 1x to 32x. Ties list SeñorVPS first. Tests where t3OS was faster list t3OS first.</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 14px; fill: #b1bac4; font-variant-numeric: tabular-nums }
+      .title { font-size: 28px; font-weight: 600; fill: #f0f6fc }
+      .heading { font-size: 18px; font-weight: 600; fill: #f0f6fc }
+      .label { font-weight: 500; fill: #f0f6fc }
+      .metric { font-size: 24px; font-weight: 600; fill: #f0f6fc }
+      .value { font-size: 16px; fill: #f0f6fc }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px; fill: #f0f6fc }
+      .box { fill: #161b22; stroke: #484f58; stroke-width: 1.5 }
+      .rule { fill: none; stroke: #484f58; stroke-width: 1 }
+      .bar, .delta { fill: #58a6ff }
+      .delta { font-weight: 600 }
+      .speedup { font-size: 17px; font-weight: 600; fill: #58a6ff }
+    </style>
+  </defs>
+  <rect width="1200" height="675" fill="#0d1117"/>
+
+  <g id="setup">
+    <text class="title" x="24" y="44">SeñorVPS<tspan dx="16" style="font-size: 17px; font-weight: 400; fill: #b1bac4">vs t3OS 0.0.8</tspan></text>
+    <text x="1176" y="44" text-anchor="end">Hetzner CPX32 · 4 shared vCPUs · 8 GB RAM · t3OS in an Ubuntu 26.04 container</text>
+  </g>
+
+  <g id="agent-tasks">
+    <text class="heading" x="24" y="85">Agent tasks &amp; token efficiency</text>
+    <text x="1176" y="85" text-anchor="end">3 harnesses on the same 5-task VPS suite · ~40% net token savings</text>
+  </g>
+
+  <g id="first-try">
+    <rect class="box" x="24" y="101" width="264" height="108" rx="6"/>
+    <text class="label" x="268" y="127" text-anchor="end">First-try tasks</text>
+    <text class="label" x="44" y="162">SeñorVPS</text>
+    <text x="44" y="191">t3OS</text>
+    <g text-anchor="end">
+      <text class="metric" x="268" y="163">78 / 78</text>
+      <text class="value" x="268" y="191">56 / 78</text>
+    </g>
+  </g>
+
+  <g id="efficiency">
+    <rect class="box" x="312" y="101" width="864" height="108" rx="6"/>
+    <path class="rule" d="M504.5 117V193 M680.5 117V193 M924.5 117V193"/>
+    <g>
+      <text class="label" x="484" y="127" text-anchor="end">Shell calls</text>
+      <text class="delta" x="448" y="161" text-anchor="end">-60%</text>
+      <text class="metric" x="484" y="163" text-anchor="end">8</text>
+      <text class="value" x="484" y="191" text-anchor="end">20</text>
+    </g>
+    <g>
+      <text class="label" x="660" y="127" text-anchor="end">Env probes</text>
+      <text class="metric" x="660" y="163" text-anchor="end">0</text>
+      <text class="value" x="660" y="191" text-anchor="end">10</text>
+    </g>
+    <g>
+      <text class="label" x="904" y="127" text-anchor="end">Est. tokens</text>
+      <text class="delta" x="808" y="161" text-anchor="end">-46%</text>
+      <text class="metric" x="904" y="163" text-anchor="end">9,358</text>
+      <text class="value" x="904" y="191" text-anchor="end">17,192</text>
+    </g>
+    <g>
+      <text class="label" x="1156" y="127" text-anchor="end">Wall time</text>
+      <text class="delta" x="1040" y="161" text-anchor="end">-26%</text>
+      <text class="metric" x="1156" y="163" text-anchor="end">211.9 s</text>
+      <text class="value" x="1156" y="191" text-anchor="end">286.1 s</text>
+    </g>
+  </g>
+
+  <g id="cli">
+    <text class="heading" x="24" y="248">CLI &amp; startup speed</text>
+    <text x="1176" y="248" text-anchor="end">SeñorVPS Release 36 vs t3OS 0.0.8 · 3-round interleaved medians · log scale</text>
+
+    <text class="label" x="24" y="279">Command</text>
+    <g text-anchor="end">
+      <text class="label" x="890" y="279">Speedup</text>
+      <text class="label" x="1033" y="279">SeñorVPS</text>
+      <text class="label" x="1176" y="279">t3OS 0.0.8</text>
+    </g>
+    <g id="log-scale" text-anchor="middle">
+      <path class="rule" d="M270.5 293V581 M370.5 293V581 M470.5 293V581 M570.5 293V581 M670.5 293V581 M770.5 293V581"/>
+      <text x="270" y="279">1x</text>
+      <text x="370" y="279">2x</text>
+      <text x="470" y="279">4x</text>
+      <text x="570" y="279">8x</text>
+      <text x="670" y="279">16x</text>
+      <text x="770" y="279">32x</text>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="316">diff</text>
+      <text x="156" y="316">1M lines</text>
+      <rect class="bar" x="270" y="304" width="493.07" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="317">30.5x</text>
+        <text class="value" x="1033" y="317">15.4 ms</text>
+        <text class="value" x="1176" y="317">470.2 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="352">wc</text>
+      <text x="156" y="352">1M lines</text>
+      <rect class="bar" x="270" y="340" width="462.06" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="353">24.6x</text>
+        <text class="value" x="1033" y="353">7.9 ms</text>
+        <text class="value" x="1176" y="353">194.1 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="388">sort</text>
+      <text x="156" y="388">1M lines</text>
+      <rect class="bar" x="270" y="376" width="296.35" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="389">7.8x</text>
+        <text class="value" x="1033" y="389">45.2 ms</text>
+        <text class="value" x="1176" y="389">351.0 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="424">jq</text>
+      <text x="156" y="424">200k items</text>
+      <rect class="bar" x="270" y="412" width="137.85" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="425">2.6x</text>
+        <text class="value" x="1033" y="425">324.6 ms</text>
+        <text class="value" x="1176" y="425">832.1 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="460">fd</text>
+      <text x="156" y="460">find files</text>
+      <rect class="bar" x="270" y="448" width="132.19" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="461">2.5x</text>
+        <text class="value" x="1033" y="461">13.0 ms</text>
+        <text class="value" x="1176" y="461">33.1 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="496">git status</text>
+      <rect class="bar" x="270" y="484" width="126.30" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="497">2.4x</text>
+        <text class="value" x="1033" y="497">94.2 ms</text>
+        <text class="value" x="1176" y="497">223.3 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="532">shell script</text>
+      <text x="156" y="532">160 cmds</text>
+      <rect class="bar" x="270" y="520" width="107.04" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="533">2.1x</text>
+        <text class="value" x="1033" y="533">329.6 ms</text>
+        <text class="value" x="1176" y="533">678.2 ms</text>
+      </g>
+    </g>
+
+    <g>
+      <text class="mono" x="24" y="568">node</text>
+      <text x="156" y="568">start</text>
+      <rect class="bar" x="270" y="556" width="48.54" height="14" rx="2"/>
+      <g text-anchor="end">
+        <text class="speedup" x="890" y="569">1.4x</text>
+        <text class="value" x="1033" y="569">44.8 ms</text>
+        <text class="value" x="1176" y="569">62.1 ms</text>
+      </g>
+    </g>
+  </g>
+
+  <g id="other-results">
+    <path class="rule" d="M24 599.5H1176"/>
+    <text x="24" y="625"><tspan class="label">Tied:</tspan> python start (26.0 vs 25.9 ms), gcc --version (2.9 vs 2.7 ms), gcc one file (84.6 vs 83.7 ms), rg (85.2 vs 85.0 ms).</text>
+    <text x="24" y="650"><tspan class="label">Slightly faster on t3OS:</tspan> bash start (3.4 vs 4.3 ms), npm ci warm (1451 vs 1609 ms), node CPU (2668 vs 3039 ms, Node 26 vs 24).</text>
+  </g>
+</svg>
