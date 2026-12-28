@@ -8,6 +8,14 @@
 let
   settings = config.vps;
   inherit (config.vps) release;
+  uplink = pkgs.writeShellApplication {
+    name = "vps-uplink";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      mkdir -p /run/systemd/network
+      cp /persist/vps/network/* /run/systemd/network/
+    '';
+  };
 in
 {
   imports = [ "${modulesPath}/profiles/qemu-guest.nix" ];
@@ -18,6 +26,7 @@ in
   system.nixos.extraOSReleaseArgs.ID_LIKE = "debian";
   documentation.nixos.enable = false;
   documentation.info.enable = false;
+  documentation.doc.enable = false;
   networking.hostName = settings.name;
   time.timeZone = settings.timezone;
   i18n.defaultLocale = "C.UTF-8";
@@ -39,6 +48,10 @@ in
       connect-timeout = 5;
       fsync-store-paths = true; # a sudden power loss must not leave half-written programs
       fallback = true;
+      flake-registry = "";
+      download-buffer-size = 64 * 1024 * 1024;
+      stalled-download-timeout = 60;
+      narinfo-cache-negative-ttl = 60;
     };
     daemonCPUSchedPolicy = "batch";
     daemonIOSchedClass = "idle";
@@ -47,10 +60,12 @@ in
       automatic = true;
       dates = "05:15";
       options = "--delete-older-than 7d";
+      persistent = false;
     };
     optimise = {
       automatic = true;
       dates = "05:45";
+      persistent = false;
     };
   };
 
@@ -129,6 +144,10 @@ in
     };
   };
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
+  services.journald.settings.Journal = {
+    SystemMaxUse = "500M";
+    MaxRetentionSec = "1month";
+  };
   boot.tmp.cleanOnBoot = true;
   systemd.tmpfiles.rules = [ "d /run/vps 0700 root root" ]; # the whole disk is mounted below it, for root only
   swapDevices = [
@@ -168,14 +187,14 @@ in
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      NoNewPrivileges = true;
+      ExecStart = "${uplink}/bin/vps-uplink";
     };
-    script = "mkdir -p /run/systemd/network; cp /persist/vps/network/* /run/systemd/network/";
   };
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
     trustedInterfaces = [ "tailscale0" ];
-    allowedUDPPorts = [ 41641 ];
   };
   # Cloud metadata can hold provider credentials: only root may ask for it
   networking.nftables.tables.vps-agents = {
@@ -188,7 +207,10 @@ in
   };
 
   # --- access: SSH only through Tailscale ---
-  services.tailscale.enable = true;
+  services.tailscale = {
+    enable = true;
+    openFirewall = true;
+  };
   services.openssh = {
     enable = true;
     openFirewall = false;
@@ -202,6 +224,10 @@ in
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
+      AllowUsers = [
+        "admin"
+        "agent"
+      ];
     };
   };
   users.users.admin = {
@@ -243,8 +269,7 @@ in
     "net.core.default_qdisc" = "fq";
     "net.ipv4.tcp_congestion_control" = "bbr";
     "vm.swappiness" = 60;
-    "fs.inotify.max_user_watches" = lib.mkForce 1048576;
-    "fs.inotify.max_user_instances" = lib.mkForce 8192;
+    "fs.inotify.max_user_watches" = 1048576;
     "net.ipv4.ip_unprivileged_port_start" = 80;
   };
   security.pam.loginLimits = [

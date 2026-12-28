@@ -28,6 +28,11 @@ pkgs.testers.runNixOSTest {
     with subtest("ordinary paths exist"):
         server.succeed("test -x /bin/sh -a -x /usr/bin/env -a -e /usr/share/zoneinfo/UTC -a -e /usr/lib/x86_64-linux-gnu/libz.so.1")
         assert "bash" in server.succeed("readlink -f /bin/sh"), "parts of Nix need Bash here"
+    with subtest("agent tools"):
+        server.wait_for_unit("agent-root.service")
+        assert server.succeed("readlink -f /run/current-system/agent/bin/sh").strip().endswith("/bin/dash"), "agent sh is dash"
+        assert server.succeed("echo '{\"a\":1}' | /run/current-system/agent/bin/jq -r .a").strip() == "1"
+        assert server.succeed("echo '0' | /run/current-system/agent/bin/jq -r 'strftime(\"%Y\")'").strip() == "1970"
     with subtest("settings arrive"):
         assert server.succeed("hostname").strip() == "server"
     with subtest("an agent is not root"):

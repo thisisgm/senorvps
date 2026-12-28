@@ -63,6 +63,7 @@
           nixpkgs.outPath
           preservation.outPath
         ]; # updates must not depend on GitHub answering
+        system.configurationRevision = self.rev or self.dirtyRev or null;
         vps.release = import ./os/release.nix;
       };
       nixosConfigurations = {
@@ -72,5 +73,14 @@
       packages.${system} = pkgs.vps;
       checks.${system} = import ./os/checks.nix { inherit self pkgs; };
       formatter.${system} = pkgs.nixfmt-tree;
+      devShells.${system}.default = pkgs.mkShellNoCC {
+        packages = with pkgs; [
+          nixfmt-tree
+          shellcheck
+          shfmt
+          jq
+          python3
+        ];
+      };
     };
 }

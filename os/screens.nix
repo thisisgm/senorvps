@@ -7,10 +7,24 @@
   ...
 }:
 let
-  password = pkgs.writeShellScript "vnc-password" ''
-    set -eu; umask 077; cd ~; mkdir -p .config/agent; cd .config/agent; [ ! -s vncpasswd ] || exit 0
-    tr -dc 'abcdefghijkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 8 > vnc-password || true
-    [ "$(wc -c < vnc-password)" = 8 ]; vncpasswd -f < vnc-password > vncpasswd'';
+  password = pkgs.writeShellApplication {
+    name = "vnc-password";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.tigervnc
+    ];
+    text = ''
+      umask 077
+      cd ~
+      mkdir -p .config/agent
+      cd .config/agent
+      [ ! -s vncpasswd ] || exit 0
+      tr -dc 'abcdefghijkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 8 > vnc-password || true
+      [ "$(wc -c < vnc-password)" = 8 ]
+      vncpasswd -f < vnc-password > passwd.tmp
+      mv passwd.tmp vncpasswd
+    '';
+  };
 in
 {
   config = {
@@ -31,7 +45,7 @@ in
         ]
       }:${lib.replaceStrings [ "$HOME" ] [ "/home/agent" ] config.vps.agent.path}";
       serviceConfig = {
-        ExecStartPre = password;
+        ExecStartPre = "${password}/bin/vnc-password";
         ExecStart = "${pkgs.vps.screens}/bin/agent-screen daemon";
         Restart = "on-failure";
         RestartSec = 5;
@@ -49,30 +63,32 @@ in
 
     # Settings of the agents that belong to the server. The agents' own files in home stay the user's.
     environment.etc."claude-code/CLAUDE.md".source = ./agent/manual.md;
-    environment.etc."opencode/opencode.json".text = builtins.toJSON {
+    environment.etc."opencode/opencode.json".source = (pkgs.formats.json { }).generate "opencode.json" {
       instructions = [ "/etc/claude-code/CLAUDE.md" ];
       mcp.desktop = {
         type = "local";
         command = [ "/usr/bin/agent-screen-mcp" ];
       };
     };
-    environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
-      env = {
-        BASH_ENV = "/etc/agent-shell.sh";
-        AGENT_AGENT = "claude";
-      };
-      # bash skips BASH_ENV when a command has a heredoc from Claude; this makes each command read it
-      hooks.SessionStart = [
+    environment.etc."claude-code/managed-settings.json".source =
+      (pkgs.formats.json { }).generate "managed-settings.json"
         {
-          hooks = [
+          env = {
+            BASH_ENV = "/etc/agent-shell.sh";
+            AGENT_AGENT = "claude";
+          };
+          # bash skips BASH_ENV when a command has a heredoc from Claude; this makes each command read it
+          hooks.SessionStart = [
             {
-              type = "command";
-              command = ''case "$CLAUDE_ENV_FILE" in */session-env/*/sessionstart-hook-*.sh) echo ". /etc/agent-shell.sh" >> "$CLAUDE_ENV_FILE" ;; esac'';
+              hooks = [
+                {
+                  type = "command";
+                  command = ''case "$CLAUDE_ENV_FILE" in */session-env/*/sessionstart-hook-*.sh) echo ". /etc/agent-shell.sh" >> "$CLAUDE_ENV_FILE" ;; esac'';
+                }
+              ];
             }
           ];
-        }
-      ];
-    };
+        };
     environment.etc."codex/config.toml".source = (pkgs.formats.toml { }).generate "codex.toml" {
       developer_instructions = builtins.readFile ./agent/manual.md;
       mcp_servers.desktop = {

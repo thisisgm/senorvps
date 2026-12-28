@@ -15,27 +15,42 @@ let
 in
 {
   options.vps = {
-    name = option types.str "Name of the server.";
-    timezone = optional types.str "UTC" "Time zone, for example Europe/Berlin.";
+    name = option (types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?") "Name of the server.";
+    timezone = optional types.singleLineStr "UTC" "Time zone, for example Europe/Berlin.";
     hosts =
-      optional (types.attrsOf types.str) { }
+      optional (types.attrsOf types.singleLineStr) { }
         "Names that lead to fixed addresses, as in /etc/hosts.";
     admin.ssh_keys = option (types.nonEmptyListOf types.singleLineStr) "SSH keys that may sign in, as admin and as agent.";
     agents.root = optional types.bool false "Whether agents may use sudo as root.";
     agents.t3_first =
-      optional types.str ""
+      optional (types.strMatching "^$|^[0-9]+\\.[0-9]+\\.[0-9]+([.-][a-zA-Z0-9]+)*$") ""
         "Version of T3 Code to install first. It updates itself after that.";
     updates.window =
-      optional types.str "04:00"
+      optional types.singleLineStr "04:00"
         "When updates may be installed, as a systemd calendar time.";
-    updates.channel = option types.str "Address of the signed releases.";
+    updates.channel = option (types.strMatching "https?://[^[:space:]'\"]+") "Address of the signed releases.";
     updates.keys = option (types.nonEmptyListOf types.singleLineStr) "Public keys that releases must be signed with.";
-    backup.at = optional types.str "03:30" "When the daily backup runs, as a systemd calendar time.";
-    backup.to = option types.str "Restic repository. Passwords and cloud keys belong in /persist/vps/secrets/backup.env, never here.";
+    updates.max_defer_days =
+      optional types.ints.positive 7
+        "Maximum days a reboot or T3 restart waits for active agents to go idle.";
+    updates.urgent_defer_hours =
+      optional types.ints.positive 24
+        "Maximum hours an urgent security reboot waits for active agents to go idle.";
+    backup.at =
+      optional types.singleLineStr "03:30"
+        "When the daily backup runs, as a systemd calendar time.";
+    backup.to = option types.singleLineStr "Restic repository. Passwords and cloud keys belong in /persist/vps/secrets/backup.env, never here.";
+    maintenance.t3_compact_at =
+      optional types.singleLineStr "Sun 04:30"
+        "When weekly T3 database compaction and cache cleanup runs, as a systemd calendar time.";
+    maintenance.t3_retention_days =
+      optional types.ints.positive 30
+        "Days to keep old provider caches and agent transcripts outside SQLite.";
 
     release = {
       version = internal types.str "0";
       kernel = internal types.str "latest";
+      tuned_gcc = internal types.bool false;
       break = internal (types.enum [
         ""
         "ssh"
@@ -43,7 +58,7 @@ in
       ]) ""; # test releases that are broken on purpose
     };
     agent = {
-      path = internal types.str "";
+      path = internal types.envVar "";
       env = internal (types.attrsOf types.str) { };
       shell = internal types.lines "";
     };
