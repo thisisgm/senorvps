@@ -3,6 +3,7 @@ pkgs:
 let
   inherit (pkgs) lib callPackage;
   newest = lib.importJSON ./newest.json;
+  bunFile = if pkgs.stdenv.hostPlatform.isAarch64 then newest.bun.aarch64 else newest.bun;
   # An official program, copied as its maker built it
   programs = lib.mapAttrs (name: file: callPackage ./newest.nix { inherit name file; }) (
     removeAttrs newest [
@@ -245,11 +246,18 @@ programs
   blood = callPackage ./blood.nix { file = newest.blood; };
   screens = callPackage ./screens.nix { };
   agent-browser = callPackage ./agent-browser.nix { file = newest.agent-browser; };
-  senormcp = callPackage ./senormcp.nix { };
+  senormcp = (callPackage ./senormcp.nix { }).overrideAttrs (old: {
+    meta = old.meta // {
+      platforms = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+    };
+  });
   # These need more than a copied program, so they are the Nix packages with the newest version put in
   bun = pkgs.bun.overrideAttrs {
     inherit (newest.bun) version;
-    src = pkgs.fetchurl { inherit (newest.bun) url sha256; };
+    src = pkgs.fetchurl { inherit (bunFile) url sha256; };
   };
   git = pkgs.git.overrideAttrs (
     _: _: {

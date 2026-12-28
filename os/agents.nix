@@ -6,6 +6,10 @@
   ...
 }:
 let
+  inherit (pkgs.stdenv.hostPlatform) isAarch64;
+  multiarch = if isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu";
+  ccTriple = if isAarch64 then "aarch64_unknown_linux_gnu" else "x86_64_unknown_linux_gnu";
+  dynLinker = if isAarch64 then "/lib/ld-linux-aarch64.so.1" else "/lib64/ld-linux-x86-64.so.2";
   libs = with pkgs; [
     stdenv.cc.cc
     zlib
@@ -426,8 +430,8 @@ in
     systemd.tmpfiles.settings.agent-paths = lib.mapAttrs (_: to: { "L+".argument = to; }) {
       "/bin" = "usr/bin";
       "/usr/bin" = "/run/current-system/sw/bin";
-      "/lib/x86_64-linux-gnu" = "/run/current-system/sw/share/nix-ld/lib";
-      "/usr/lib/x86_64-linux-gnu" = "/run/current-system/sw/share/nix-ld/lib";
+      "/lib/${multiarch}" = "/run/current-system/sw/share/nix-ld/lib";
+      "/usr/lib/${multiarch}" = "/run/current-system/sw/share/nix-ld/lib";
       "/usr/share/zoneinfo" = "${pkgs.tzdata}/share/zoneinfo";
       # Only the bin folder leads to the agent. Root's own services read /usr/local/lib, so that must never be the agent's.
       "/usr/local/bin" = "/home/agent/.local/bin";
@@ -492,9 +496,9 @@ in
       NIX_LD_LIBRARY_PATH = lib.mkForce "$HOME/.local/state/root/usr/lib:/run/current-system/sw/share/nix-ld/lib";
       # compiled programs use the stable loader and library path, never one exact system version
       NIX_DONT_SET_RPATH = "1";
-      NIX_DONT_SET_RPATH_x86_64_unknown_linux_gnu = "1";
-      NIX_LDFLAGS = "--dynamic-linker=/lib64/ld-linux-x86-64.so.2";
-      NIX_LDFLAGS_x86_64_unknown_linux_gnu = "--dynamic-linker=/lib64/ld-linux-x86-64.so.2";
+      "NIX_DONT_SET_RPATH_${ccTriple}" = "1";
+      NIX_LDFLAGS = "--dynamic-linker=${dynLinker}";
+      "NIX_LDFLAGS_${ccTriple}" = "--dynamic-linker=${dynLinker}";
     };
     systemd.user.services.agent-home = oneshot homeSetup;
     systemd.user.services.agent-node-update = {

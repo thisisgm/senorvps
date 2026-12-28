@@ -8,6 +8,7 @@
   ...
 }:
 let
+  multiarch = if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu";
   root = "/home/agent/.local/state/root";
   own = [
     "/usr"
@@ -105,7 +106,7 @@ let
         "$HOME/.config/systemd/user" "$HOME/.local/bin"
       cd "$r/usr" || exit
       ln -sfn bin sbin
-      ln -sfn . lib/x86_64-linux-gnu
+      ln -sfn . lib/${multiarch}
       ln -sfn /home/agent/.local/bin local/bin
       if [ -d share/zoneinfo ] && [ ! -L share/zoneinfo ]; then
         find share/zoneinfo -type l -lname '/nix/store/*-tzdata-*' -delete

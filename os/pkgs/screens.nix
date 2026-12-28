@@ -55,7 +55,10 @@ runCommand "agent-screens"
       homepage = "https://github.com/pingdotgg/t3os";
       license = lib.licenses.mit;
       mainProgram = "agent-screen";
-      platforms = [ "x86_64-linux" ];
+      platforms = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
     };
   }
   ''

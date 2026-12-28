@@ -2,6 +2,7 @@
 {
   lib,
   stdenv,
+  stdenvNoCC,
   fetchurl,
   unzip,
   zlib,
@@ -13,7 +14,8 @@
   file,
 }:
 let
-  archive = lib.hasSuffix ".zip" file.url || lib.hasSuffix ".tar.gz" file.url;
+  archFile = if stdenvNoCC.hostPlatform.isAarch64 then file.aarch64 else file;
+  archive = lib.hasSuffix ".zip" archFile.url || lib.hasSuffix ".tar.gz" archFile.url;
   install = {
     mold = "cp -r mold-*/. $out/";
     uv = "install -m755 */uv */uvx $out/bin/";
@@ -26,7 +28,7 @@ in
 stdenv.mkDerivation {
   pname = name;
   inherit (file) version;
-  src = fetchurl { inherit (file) url sha256; };
+  src = fetchurl { inherit (archFile) url sha256; };
   sourceRoot = ".";
   dontUnpack = !archive;
   dontStrip = true;
@@ -57,7 +59,10 @@ stdenv.mkDerivation {
   versionCheckKeepEnvironment = [ "HOME" ];
   meta = {
     mainProgram = name;
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
   };
 }

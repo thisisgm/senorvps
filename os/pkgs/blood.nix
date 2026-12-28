@@ -22,13 +22,11 @@
 }:
 let
   version = file.version;
+  archFile = if stdenv.hostPlatform.isAarch64 then file.aarch64 else file;
   compiler = stdenv.mkDerivation {
     pname = "blood-compiler";
     inherit version;
-    src = fetchurl {
-      url = file.url;
-      sha256 = file.sha256;
-    };
+    src = fetchurl { inherit (archFile) url sha256; };
     sourceRoot = ".";
     nativeBuildInputs = [ autoPatchelfHook ];
     buildInputs = [ stdenv.cc.cc.lib ];
@@ -94,6 +92,9 @@ clangStdenv.mkDerivation {
     homepage = "https://github.com/anomalyco/blood";
     license = lib.licenses.mit;
     mainProgram = "jq";
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ];
   };
 }

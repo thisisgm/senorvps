@@ -6,6 +6,9 @@
   versionCheckHook,
   file,
 }:
+let
+  archFile = if stdenvNoCC.hostPlatform.isAarch64 then file.aarch64 else file;
+in
 stdenvNoCC.mkDerivation {
   pname = "agent-browser";
   inherit (file) version;
@@ -13,10 +16,7 @@ stdenvNoCC.mkDerivation {
     url = file.npm_url;
     hash = file.npm_hash;
   };
-  program = fetchurl {
-    url = file.url;
-    sha256 = file.sha256;
-  };
+  program = fetchurl { inherit (archFile) url sha256; };
   strictDeps = true;
   dontStrip = true;
   dontPatchELF = true;
@@ -33,7 +33,10 @@ stdenvNoCC.mkDerivation {
     homepage = "https://agent-browser.dev";
     license = lib.licenses.asl20;
     mainProgram = "agent-browser";
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
   };
 }

@@ -10,7 +10,12 @@ let
     root = ./..;
     fileset = lib.fileset.fileFilter (f: f.hasExt "sh") ./..;
   };
-  badConfig = self.nixosConfigurations.server.extendModules {
+  server =
+    if pkgs.stdenv.hostPlatform.isAarch64 then
+      self.nixosConfigurations.server-aarch64
+    else
+      self.nixosConfigurations.server;
+  badConfig = server.extendModules {
     modules = [
       {
         vps.backup.to = lib.mkForce "rest:https://user:pass@example.com/repo";
@@ -20,7 +25,7 @@ let
 in
 {
   behaviour = import ./test.nix { inherit self pkgs; };
-  system = self.nixosConfigurations.server.config.system.build.toplevel;
+  system = server.config.system.build.toplevel;
   formatting = pkgs.nixfmt-tree.check nixFiles;
   bad-config =
     if lib.any (a: !a.assertion && lib.hasInfix "backup.to" a.message) badConfig.config.assertions then

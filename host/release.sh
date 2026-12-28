@@ -12,6 +12,19 @@ fi
 [[ "$u" == true || "$u" == false ]] || { echo "invalid urgent flag: $u" >&2; exit 1; }
 [[ "$tg" == true || "$tg" == false ]] || { echo "invalid tuned_gcc flag: $tg" >&2; exit 1; }
 [[ "$k" == latest || "$k" =~ ^[0-9]+_[0-9]+$ ]] || { echo "invalid kernel: $k" >&2; exit 1; }
+SYSTEM=${SYSTEM:-}
+if [ -z "$SYSTEM" ]; then
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64 | aarch64) SYSTEM="$arch-linux" ;;
+    *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
+  esac
+fi
+case "$SYSTEM" in
+  x86_64-linux) config_name=server ;;
+  aarch64-linux) config_name=server-aarch64 ;;
+  *) echo "unsupported system: $SYSTEM" >&2; exit 1 ;;
+esac
 mkdir -p "$STATE_DIR/run" "$STATE_DIR/pub/channel"
 rev=$(nix eval --raw --impure --expr "(builtins.fromJSON (builtins.readFile \"$SRC_DIR/flake.lock\")).nodes.nixpkgs.locked.rev")
 [ -n "$rev" ] && [ "$rev" != null ] || { echo "no nixpkgs rev in $SRC_DIR/flake.lock" >&2; exit 1; }
@@ -21,18 +34,19 @@ mkdir -p "$STATE_DIR/rel/$v"
 tar -C "$SRC_DIR" -cf - flake.nix flake.lock server.toml os | tar -C "$STATE_DIR/rel/$v" -xf -
 printf '{\n  version = "%s";\n  break = "%s";\n  kernel = "%s";\n  tuned_gcc = %s;\n}\n' "$v" "$b" "$k" "$tg" > "$STATE_DIR/rel/$v/os/release.nix"
 src=$(nix store add --name source "$STATE_DIR/rel/$v")
-sys=$(nix build --no-link --print-out-paths "path:$src#nixosConfigurations.server.config.system.build.toplevel" 2>"$STATE_DIR/run/rel$v.log") || { tail -5 "$STATE_DIR/run/rel$v.log"; exit 1; }
+sys=$(nix build --no-link --print-out-paths "path:$src#nixosConfigurations.$config_name.config.system.build.toplevel" 2>"$STATE_DIR/run/rel$v.log") || { tail -5 "$STATE_DIR/run/rel$v.log"; exit 1; }
 # No release without its checks. The test starts a container, which Nix allows only with these settings.
 check_config="experimental-features = nix-command flakes auto-allocate-uids cgroups
 auto-allocate-uids = true
 use-cgroups = true
 system-features = nixos-test uid-range benchmark big-parallel"
+checks=("path:$src#checks.$SYSTEM."{formatting,bad-config,behaviour,scripts})
 if [ "$(id -u)" -eq 0 ]; then
-  NIX_REMOTE=local NIX_CONFIG="$check_config" nix build --no-link "path:$src#checks.x86_64-linux.formatting" "path:$src#checks.x86_64-linux.bad-config" "path:$src#checks.x86_64-linux.behaviour" "path:$src#checks.x86_64-linux.scripts" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
+  NIX_REMOTE=local NIX_CONFIG="$check_config" nix build --no-link "${checks[@]}" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
   ln -sfn "$sys" "/nix/var/nix/gcroots/rel$v"
   ln -sfn "$src" "/nix/var/nix/gcroots/src$v"
 else
-  NIX_CONFIG="$check_config" nix build --no-link "path:$src#checks.x86_64-linux.formatting" "path:$src#checks.x86_64-linux.bad-config" "path:$src#checks.x86_64-linux.behaviour" "path:$src#checks.x86_64-linux.scripts" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
+  NIX_CONFIG="$check_config" nix build --no-link "${checks[@]}" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
   mkdir -p "$STATE_DIR/run/gcroots"
   nix-store --add-root "$STATE_DIR/run/gcroots/rel$v" --indirect --realise "$sys" >/dev/null
   nix-store --add-root "$STATE_DIR/run/gcroots/src$v" --indirect --realise "$src" >/dev/null

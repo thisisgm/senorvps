@@ -2,77 +2,137 @@
   "rg": {
     "version": "16.0.0",
     "url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz",
-    "sha256": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+    "sha256": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+    "aarch64": {
+      "url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110"
+    }
   },
   "yq": {
     "version": "4.55.1",
     "url": "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64",
-    "sha256": "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9"
+    "sha256": "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9",
+    "aarch64": {
+      "url": "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_arm64",
+      "sha256": "69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9"
+    }
   },
   "kache": {
     "version": "2.6.1",
     "url": "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-x86_64-unknown-linux-musl.tar.gz",
-    "sha256": "3a7632357b7eaa6f470bd6ed157cab92be81681c56999d5a966d721c390a9e03"
+    "sha256": "3a7632357b7eaa6f470bd6ed157cab92be81681c56999d5a966d721c390a9e03",
+    "aarch64": {
+      "url": "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "7ca3eb864b2ae61a72d4ee1067c512002d77380300b14360d3bd8b942a9e63bd"
+    }
   },
   "ast-grep": {
     "version": "0.51.4",
     "url": "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip",
-    "sha256": "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1"
+    "sha256": "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1",
+    "aarch64": {
+      "url": "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-aarch64-unknown-linux-gnu.zip",
+      "sha256": "f69f77886e2facaf1ef953566f2dc50cbdc8a6ee0f491d77bbb213443fc7113b"
+    }
   },
   "delta": {
     "version": "0.25.0",
     "url": "https://github.com/dandavison/delta/releases/download/0.25.0/delta-0.25.0-x86_64-unknown-linux-musl.tar.gz",
-    "sha256": "40a419159a6edcc8f8e23cdb68c7cbc6bb3648410e3d0261f680894ce57e9960"
+    "sha256": "40a419159a6edcc8f8e23cdb68c7cbc6bb3648410e3d0261f680894ce57e9960",
+    "aarch64": {
+      "url": "https://github.com/dandavison/delta/releases/download/0.25.0/delta-0.25.0-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "116f1fc17f8eb68a41c2fb80222b6a5ff6c864403b224b7da71eb98264df6db8"
+    }
   },
   "just": {
     "version": "1.60.0",
     "url": "https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz",
-    "sha256": "c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131"
+    "sha256": "c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131",
+    "aarch64": {
+      "url": "https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "0f87f3faa0b6de4316e75e599543d9011476299702015191ad085870466125ca"
+    }
   },
   "lazygit": {
     "version": "0.69.0",
     "url": "https://github.com/jesseduffield/lazygit/releases/download/v0.69.0/lazygit_0.69.0_linux_x86_64.tar.gz",
-    "sha256": "d4455e225c3bf0647175fec5469ba0bd0e356f165d6606c0ea7691d7d1f08108"
+    "sha256": "d4455e225c3bf0647175fec5469ba0bd0e356f165d6606c0ea7691d7d1f08108",
+    "aarch64": {
+      "url": "https://github.com/jesseduffield/lazygit/releases/download/v0.69.0/lazygit_0.69.0_linux_arm64.tar.gz",
+      "sha256": "ab0770a6fc15f30642f0840b7fa36c50f718b153c4c1d5f81516249b8b3f6f93"
+    }
   },
   "docker-compose": {
     "version": "5.8.1",
     "url": "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64",
-    "sha256": "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+    "sha256": "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359",
+    "aarch64": {
+      "url": "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64",
+      "sha256": "e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
+    }
   },
   "shellcheck": {
     "version": "0.12.0",
     "url": "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.gz",
-    "sha256": "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e"
+    "sha256": "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e",
+    "aarch64": {
+      "url": "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.aarch64.tar.gz",
+      "sha256": "67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed"
+    }
   },
   "uv": {
     "version": "0.14.0",
     "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-musl.tar.gz",
-    "sha256": "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"
+    "sha256": "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
+    "aarch64": {
+      "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c"
+    }
   },
   "mold": {
     "version": "3.1.0",
     "url": "https://github.com/rui314/mold/releases/download/v3.1.0/mold-3.1.0-x86_64-linux.tar.gz",
-    "sha256": "9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d"
+    "sha256": "9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d",
+    "aarch64": {
+      "url": "https://github.com/rui314/mold/releases/download/v3.1.0/mold-3.1.0-aarch64-linux.tar.gz",
+      "sha256": "0d909d590c4e4bdba49722cf7a6c5afabc1475823d27e5af677eb58bb8f4118e"
+    }
   },
   "pnpm": {
     "version": "12.31.0",
     "url": "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-x64.tar.gz",
-    "sha256": "d944b01e5fd762fef32b70e8ffcfbf52ff59d3c4d68f3c0b0122a4d24ca07c6a"
+    "sha256": "d944b01e5fd762fef32b70e8ffcfbf52ff59d3c4d68f3c0b0122a4d24ca07c6a",
+    "aarch64": {
+      "url": "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-arm64.tar.gz",
+      "sha256": "5bc2b54b4840527a9490445953c73c15613042f90a17a046aa80d01ea7677327"
+    }
   },
   "crun": {
     "version": "1.32",
     "url": "https://github.com/containers/crun/releases/download/1.32/crun-1.32-linux-amd64",
-    "sha256": "5774caf8c8829ddd80581b8cb43b49ead741bc07d647c80b857d66674764bae7"
+    "sha256": "5774caf8c8829ddd80581b8cb43b49ead741bc07d647c80b857d66674764bae7",
+    "aarch64": {
+      "url": "https://github.com/containers/crun/releases/download/1.32/crun-1.32-linux-arm64",
+      "sha256": "728faf5ff2bea4c2c87f9e34f4b885f7b73325dd2670651df6711348d6f05a74"
+    }
   },
   "gh": {
     "version": "2.108.0",
     "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz",
-    "sha256": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
+    "sha256": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+    "aarch64": {
+      "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz",
+      "sha256": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
+    }
   },
   "bun": {
     "version": "1.5.0",
     "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64-baseline.zip",
-    "sha256": "95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d"
+    "sha256": "95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d",
+    "aarch64": {
+      "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-aarch64.zip",
+      "sha256": "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159"
+    }
   },
   "git": {
     "version": "2.98.0",
@@ -84,12 +144,20 @@
     "url": "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-musl-x64",
     "sha256": "34c35e3092926ac095dc36a1772980463a1d10012d2a93699bc253869b013a55",
     "npm_url": "https://registry.npmjs.org/agent-browser/-/agent-browser-0.45.1.tgz",
-    "npm_hash": "sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q=="
+    "npm_hash": "sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q==",
+    "aarch64": {
+      "url": "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-musl-arm64",
+      "sha256": "e3557e14509dcdb6cbdc18d8c740a1dd95470e185d54ee555aea28c2164d8c5d"
+    }
   },
   "blood": {
     "version": "0.0.25",
     "url": "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz",
     "sha256": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
-    "src_hash": "sha256-2u4qny62ikTgKrgdQzO0ZXVj7nXwHL4GJCtEB6c1bFE="
+    "src_hash": "sha256-2u4qny62ikTgKrgdQzO0ZXVj7nXwHL4GJCtEB6c1bFE=",
+    "aarch64": {
+      "url": "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-arm64.tar.gz",
+      "sha256": "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+    }
   }
 }

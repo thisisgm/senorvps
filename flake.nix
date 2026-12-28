@@ -19,15 +19,22 @@
       settings,
     }:
     let
-      system = "x86_64-linux";
       inherit (nixpkgs) lib;
-      pkgs = import nixpkgs {
-        inherit system;
-        config = { };
-        overlays = [ self.overlays.default ];
-      };
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = lib.genAttrs systems;
+      pkgsFor = forAllSystems (
+        system:
+        import nixpkgs {
+          inherit system;
+          config = { };
+          overlays = [ self.overlays.default ];
+        }
+      );
       server =
-        extra:
+        system: extra:
         lib.nixosSystem {
           modules = [
             self.nixosModules.default
@@ -67,20 +74,36 @@
         vps.release = import ./os/release.nix;
       };
       nixosConfigurations = {
-        server = server [ ];
-        container = server [ ./os/container.nix ];
+        server = server "x86_64-linux" [ ];
+        container = server "x86_64-linux" [ ./os/container.nix ];
+        server-aarch64 = server "aarch64-linux" [ ];
+        container-aarch64 = server "aarch64-linux" [ ./os/container.nix ];
       };
-      packages.${system} = lib.filterAttrs (_: lib.isDerivation) pkgs.vps;
-      checks.${system} = import ./os/checks.nix { inherit self pkgs; };
-      formatter.${system} = pkgs.nixfmt-tree;
-      devShells.${system}.default = pkgs.mkShellNoCC {
-        packages = with pkgs; [
-          nixfmt-tree
-          shellcheck
-          shfmt
-          jq
-          python3
-        ];
-      };
+      packages = forAllSystems (system: lib.filterAttrs (_: lib.isDerivation) pkgsFor.${system}.vps);
+      checks = forAllSystems (
+        system:
+        import ./os/checks.nix {
+          inherit self;
+          pkgs = pkgsFor.${system};
+        }
+      );
+      formatter = forAllSystems (system: pkgsFor.${system}.nixfmt-tree);
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor.${system};
+        in
+        {
+          default = pkgs.mkShellNoCC {
+            packages = with pkgs; [
+              nixfmt-tree
+              shellcheck
+              shfmt
+              jq
+              python3
+            ];
+          };
+        }
+      );
     };
 }

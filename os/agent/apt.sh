@@ -10,13 +10,18 @@ self=$(basename "$0")
 # Over SSH /usr is the server's own. T3's service manager is where the agent's /usr is.
 [ -w /usr/bin ] || exec systemd-run --user --same-dir --quiet --collect --wait --pipe -- "/usr/bin/$self" "$@"
 
+case $(uname -m) in
+  aarch64) MULTIARCH=aarch64-linux-gnu; DEB_ARCH=arm64 ;;
+  *) MULTIARCH=x86_64-linux-gnu; DEB_ARCH=amd64 ;;
+esac
+
 row() { grep -m1 -P "^\Q$1\E\t" "$TABLE"; }
 say() { [ "${QUIET:-0}" -ge 1 ] || echo "$*"; }
 fail() { echo "E: $*" >&2; return 100; }
-clean_name() { local n=${1%%=*}; n=${n%%/*}; n=${n%:amd64}; echo "${n%+}"; }   # curl=8.1  curl/stable  curl:amd64
+clean_name() { local n=${1%%=*}; n=${n%%/*}; n=${n%:"$DEB_ARCH"}; echo "${n%+}"; }   # curl=8.1  curl/stable  curl:amd64
 
 # Links everything below $1 into $2. Never replaces a file: the system's tools and the agent's own files win.
-link_tree() { [ -d "$1" ] && mkdir -p "$2" && cp -rs --no-preserve=mode --update=none "$1/." "$2/" 2>/dev/null; return 0; }
+link_tree() { [ -d "$1" ] && mkdir -p "$2" && cp -Rs --no-preserve=mode --update=none "$1/." "$2/" 2>/dev/null; return 0; }
 
 # fetch <attribute> <output>...: gets the store paths and links them at a fixed place, which updates can swap
 fetch() {
@@ -66,7 +71,7 @@ make_dirs() { # <file list or empty> <relative directory>
       if { [[ "$target" == /run/current-system/* || "$target" == /nix/store/* || "$target" == "$STATE"/roots/* ]] || { [[ "$target" == /* ]] && [[ "$canon" == /nix/store/* ]]; }; } && [ -d "$canon" ]; then
         rm -f -- "/$cur" || return 1
         mkdir -p "/$cur" || return 1
-        cp -rs --no-preserve=mode "$target/." "/$cur/" || return 1
+        cp -Rs --no-preserve=mode "$target/." "/$cur/" || return 1
         continue
       fi
     fi
@@ -255,7 +260,7 @@ remove_one() { # links that now lead nowhere go with the package
       case "$line" in
         "d "*) continue ;;
         "f "*) rel=${line#f } ;;
-        *) rel=$line; case "$rel" in */ | usr/sbin | usr/lib/x86_64-linux-gnu) continue ;; esac ;;
+        *) rel=$line; case "$rel" in */ | usr/sbin | "usr/lib/$MULTIARCH") continue ;; esac ;;
       esac
       case "$rel" in "" | /* | *../* | */..) continue ;; esac
       case "$rel" in usr/* | opt/* | srv/*) ;; *) continue ;; esac
@@ -276,7 +281,7 @@ remove_one() { # links that now lead nowhere go with the package
   rm -f -- "$STATE/pkgs/$p"
   for a in $(row "$p" | awk -F'\t' '$2 == "nix" {print $3}'); do
     # Another package can use the same Nix package
-    for f in "$STATE"/pkgs/*; do [ -e "$f" ] && row "$(basename "$f")" | awk -F'\t' '$2 == "nix" {print $3}' | tr ' ' '\n' | grep -qx "$a" && continue 2; done
+    for f in "$STATE"/pkgs/*; do [ -e "$f" ] && row "$(basename "$f")" | awk -F'\t' '$2 == "nix" {print $3}' | tr ' ' '\n' | grep -x -- "$a" >/dev/null && continue 2; done
     rm -f -- "$STATE/roots/$a".*
   done
   find /usr -xtype l -lname "$STATE/roots/*" -delete; say "Removing $p ..."
@@ -305,15 +310,15 @@ root_owner() { # <attr>
 
 dpkg_main() {
   case ${1:-} in
-    --print-architecture) echo amd64 ;; --print-foreign-architectures) ;; --version) echo "Debian 'dpkg' package management program version 1.23.0 (amd64)." ;;
+    --print-architecture) echo "$DEB_ARCH" ;; --print-foreign-architectures) ;; --version) echo "Debian 'dpkg' package management program version 1.23.0 ($DEB_ARCH)." ;;
     -i | --install) shift; local f d pkg; for f in "$@"; do
         pkg=$(dpkg-deb -f "$f" Package)
         for d in $(dpkg-deb -f "$f" Depends | tr ',' '\n' | sed 's/[ (|].*//;s/^ *//' | sort -u) $(dpkg-deb -f "$f" Depends | tr ',' '\n' | sed -E 's/^ +//;s/[ (|].*//' | sort -u); do [ -n "$(row "$d")" ] && install_one "$d" auto; done
         unpack_deb "$f" "" "$pkg" || return; echo manual > "$STATE/pkgs/$pkg"; done ;;
     -s | --status | -W | --show) shift; local p r=0; for p in "$@"; do case $p in -*) continue ;; esac
-        if is_installed "$p"; then printf 'Package: %s\nStatus: install ok installed\nArchitecture: amd64\n' "$p"; else echo "dpkg-query: package '$p' is not installed" >&2; r=1; fi; done; return $r ;;
-    -l | --list) shift; local p r=0; if [ $# = 0 ]; then installed | sed 's/^/ii  /;s/$/  nix  amd64/'; return; fi
-        for p in "$@"; do if is_installed "$p"; then echo "ii  $p  nix  amd64"; else echo "dpkg-query: no packages found matching $p" >&2; r=1; fi; done; return $r ;;
+        if is_installed "$p"; then printf 'Package: %s\nStatus: install ok installed\nArchitecture: %s\n' "$p" "$DEB_ARCH"; else echo "dpkg-query: package '$p' is not installed" >&2; r=1; fi; done; return $r ;;
+    -l | --list) shift; local p r=0; if [ $# = 0 ]; then installed | sed "s/^/ii  /;s/\$/  nix  $DEB_ARCH/"; return; fi
+        for p in "$@"; do if is_installed "$p"; then echo "ii  $p  nix  $DEB_ARCH"; else echo "dpkg-query: no packages found matching $p" >&2; r=1; fi; done; return $r ;;
     -L | --listfiles) shift; local p f a line kind what found r=0; for p in "$@"; do
         p=$(clean_name "$p")
         if [ -e "$STATE/files/$p.list" ]; then sed -E 's/^[fd] //; s|^|/|' "$STATE/files/$p.list"; continue; fi
