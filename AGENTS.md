@@ -7,7 +7,7 @@ Keep a provider console open to watch the first reboot. The console is view-only
 ## Check the host
 
 - Use a fresh Ubuntu or Debian VPS. Confirm `uname -m` reports `x86_64` or `aarch64` (ARM64).
-- Run `findmnt -no SOURCE,FSTYPE /`, `lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS`, `df -h /`, and `test -d /boot/grub`. Require an ext4 root, plain block devices for root and GRUB, and at least 10 GB free. LVM, RAID, and dm-crypt layouts are unsupported.
+- Run `findmnt -no SOURCE,FSTYPE /`, `lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS`, `df -h /`, and `test -r /boot/grub/grub.cfg && test -s /boot/grub/grub.cfg`. Confirm that `grub.cfg` sources `custom.cfg`, normally through `/etc/grub.d/41_custom`. Require an ext4 root, plain block devices for root and GRUB, and at least 10 GB free. LVM, RAID, and dm-crypt layouts are unsupported.
 - Confirm a working SSH public key for the operator and tailnet access from their client. Use a readable, protected Tailscale auth key file on the target for unattended enrollment. In T3 Code, use masked `request_secret` with file delivery. Keep the auth key out of arguments, logs, and TOML.
 - Have `python3` on the machine running the dry run so the installer can validate TOML there.
 
@@ -39,7 +39,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install.
+If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install. Answer n if the SSH key or another setting was wrong.
 
 ## server.toml rules
 

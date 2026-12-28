@@ -4,7 +4,7 @@
 
 You need a Tailscale account (the free tier works), the Tailscale client on your computer or phone, and a working SSH public key.
 
-Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). We recommend 2 GB RAM or more and tested on 8 GB. The root filesystem must be ext4 with at least 10 GB free. The installer needs `/boot/grub` and plain block devices for the root and GRUB filesystems. It rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
+Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). We recommend 2 GB RAM or more and tested on 8 GB. The root filesystem must be ext4 with at least 10 GB free. The installer needs a readable, nonempty `/boot/grub/grub.cfg` that sources `custom.cfg`. If the hook is missing, enable `/etc/grub.d/41_custom` and run `sudo update-grub`. The root and GRUB filesystems need plain block devices. The installer rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
 
 Keep the provider console open to watch the reboot. The console is view-only on the new system because password login is disabled. Your existing SSH session will drop at reboot. The new system accepts SSH over Tailscale only. You can join Tailscale through interactive approval or a protected auth key file. If the old OS already runs Tailscale, plan access before stopping its daemon so the installer can enroll the new system separately.
 
@@ -16,6 +16,7 @@ findmnt -no SOURCE,FSTYPE /
 findmnt -no SOURCE,FSTYPE --target /boot/grub
 lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS
 df -h /
+test -r /boot/grub/grub.cfg && test -s /boot/grub/grub.cfg
 ```
 
 ## Run the wizard
@@ -120,7 +121,7 @@ The wrapper checks the digest before executing the packed script. That script ca
 4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines) to keep access beyond its expiry date.
 5. After confirming the new system and backing up anything you need from the old one, run `sudo vps-finish` to reclaim disk space. It deletes the old OS files. It prompts before cleanup, and requires `--yes` without a terminal.
 
-GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
+GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Answer n if the SSH key or another setting was wrong. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
 
 ## Add updates or backups later
 

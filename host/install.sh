@@ -17,7 +17,7 @@ Options:
   --tailscale-login-server <url>   custom Tailscale control server for that join
   --hostname <name>                Tailscale hostname (default name from server.toml)
   --restore <repo>                 restore a backup into the new system before restart
-  --allow-unjoined                 skip the pre-restart Tailscale join (console-only testing)
+  --allow-unjoined                 skip the pre-restart Tailscale join (labs with separate access)
   --reboot                         reboot at the end
   --no-reboot                      do not reboot at the end (default)
   -h, --help                       show this help
@@ -28,94 +28,14 @@ Environment:
 EOF
 }
 
-deadline=${DEADLINE:-900}
-pub=${SENORVPS_PUB_URL:-@PUB_URL@}
-server_toml_file=${SERVER_TOML_FILE:-}
-ts_authkey_file=${TS_AUTHKEY_FILE:-}
-ts_login_server=${TS_LOGIN_SERVER:-}
-hostname_override=${VPS_HOSTNAME:-}
-hostname_explicit=0
-restore_repo=${VPS_RESTORE_REPO:-}
-do_reboot=0
-allow_unjoined=0
-positional_deadline=0
-restore_pw=
+step() { echo "[$(( $(date +%s) - t0 ))s] $*"; }
 
-while [ $# -gt 0 ]; do
-  case $1 in
-    --help|-h) usage; exit 0 ;;
-    --deadline)
-      [ $# -ge 2 ] || { echo "--deadline needs a value: stop, nothing changed" >&2; exit 1; }
-      deadline=$2; shift 2 ;;
-    --deadline=*) deadline=${1#*=}; shift ;;
-    --pub)
-      [ $# -ge 2 ] || { echo "--pub needs a value: stop, nothing changed" >&2; exit 1; }
-      pub=$2; shift 2 ;;
-    --pub=*) pub=${1#*=}; shift ;;
-    --server-toml)
-      [ $# -ge 2 ] || { echo "--server-toml needs a value: stop, nothing changed" >&2; exit 1; }
-      server_toml_file=$2; shift 2 ;;
-    --server-toml=*) server_toml_file=${1#*=}; shift ;;
-    --tailscale-authkey-file)
-      [ $# -ge 2 ] || { echo "--tailscale-authkey-file needs a value: stop, nothing changed" >&2; exit 1; }
-      ts_authkey_file=$2; shift 2 ;;
-    --tailscale-authkey-file=*) ts_authkey_file=${1#*=}; shift ;;
-    --tailscale-login-server)
-      [ $# -ge 2 ] || { echo "--tailscale-login-server needs a value: stop, nothing changed" >&2; exit 1; }
-      ts_login_server=$2; shift 2 ;;
-    --tailscale-login-server=*) ts_login_server=${1#*=}; shift ;;
-    --hostname)
-      [ $# -ge 2 ] || { echo "--hostname needs a value: stop, nothing changed" >&2; exit 1; }
-      hostname_override=$2; hostname_explicit=1; shift 2 ;;
-    --hostname=*) hostname_override=${1#*=}; hostname_explicit=1; shift ;;
-    --restore)
-      [ $# -ge 2 ] || { echo "--restore needs a value: stop, nothing changed" >&2; exit 1; }
-      restore_repo=$2; shift 2 ;;
-    --restore=*) restore_repo=${1#*=}; shift ;;
-    --allow-unjoined) allow_unjoined=1; shift ;;
-    --reboot) do_reboot=1; shift ;;
-    --no-reboot) do_reboot=0; shift ;;
-    -*)
-      echo "unknown option: $1: stop, nothing changed" >&2; usage >&2; exit 1 ;;
-    *)
-      if [ "$positional_deadline" -eq 0 ] && [[ $1 =~ ^[1-9][0-9]*$ ]]; then
-        deadline=$1; positional_deadline=1; shift
-      else
-        echo "unexpected argument: $1: stop, nothing changed" >&2; usage >&2; exit 1
-      fi
-      ;;
-  esac
-done
-
-[[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
-[ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
-if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
-  echo "hostname is empty: stop, nothing changed" >&2; exit 1
-fi
-if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
-  echo "--server-toml cannot be combined with --restore: stop, nothing changed" >&2; exit 1
-fi
-if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
-  echo "server.toml file not readable: $server_toml_file: stop, nothing changed" >&2; exit 1
-fi
-host_arch=$(uname -m)
-[ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
-cfg_name=server
-if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
-
-t0=$(date +%s); step(){ echo "[$(( $(date +%s) - t0 ))s] $*"; }
-ts_pid=
-ts_key=
-ts_run=
-ts_ip=
-ts_dns=
-assume_yes=0
-input_fd=0
-tty_src=
-if [ -t 0 ]; then tty_src=/dev/fd/0; fi
-restore_pw_file=
-restore_tmp=
 cleanup(){
+  if [ -n "$download_pid" ]; then
+    kill -TERM -- "-$download_pid" 2>/dev/null || true
+    wait "$download_pid" 2>/dev/null || true
+  fi
+  if [ "$download_owned" -eq 1 ]; then rm -rf /senorvps.part; fi
   if [ -n "$restore_tmp" ]; then rm -f -- "$restore_tmp"; fi
   if [ -n "$restore_pw_file" ]; then rm -f -- "$restore_pw_file"; fi
   stop_tailscale
@@ -151,7 +71,7 @@ ask_bool() {
 }
 
 join_required() {
-  die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing"
+  die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for labs with separately provisioned access"
 }
 
 check_tailscale_ready() {
@@ -183,16 +103,56 @@ stop_tailscale() {
 }
 
 tailscale_status() {
-  timeout --foreground 10 "$1" --socket="$2" status --json 2>/dev/null
+  { timeout --signal=KILL "${3:-2}" "$1" --socket="$2" status --json 2>/dev/null || true; } |
+    python3 -c '
+import ipaddress, json, re, sys
+
+status = json.load(sys.stdin)
+node = status.get("Self") or {}
+state = status.get("BackendState") or ""
+if not re.fullmatch(r"[A-Za-z]*", state):
+    state = ""
+ip = ""
+for address in node.get("TailscaleIPs") or status.get("TailscaleIPs") or []:
+    try:
+        candidate = ipaddress.IPv4Address(address)
+    except ValueError:
+        continue
+    if not candidate.is_unspecified:
+        ip = str(candidate)
+        break
+dns = (node.get("DNSName") or "").removesuffix(".")
+label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+if len(dns) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*", dns):
+    dns = ""
+print(state, "true" if node.get("Online") is True else "false", ip, dns, sep="\n")
+' 2>/dev/null
 }
 
-tailscale_running() {
-  python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")' \
-    <<< "$1" 2>/dev/null
+wait_for_tailscale() {
+  local cli=$1 sock=$2 mode=$3 remaining
+  local until=$((SECONDS + 15))
+  local -a status
+  while [ "$SECONDS" -lt "$until" ]; do
+    remaining=$((until - SECONDS))
+    if [ "$remaining" -gt 2 ]; then remaining=2; fi
+    mapfile -t status < <(tailscale_status "$cli" "$sock" "$remaining")
+    if [ "${status[0]:-}" = Running ] && [ "${status[1]:-}" = true ] &&
+      { [ -n "${status[2]:-}" ] || [ -n "${status[3]:-}" ]; }; then
+      ts_ip=${status[2]:-}
+      ts_dns=${status[3]:-}
+      return 0
+    fi
+    if [ "$mode" = reuse ] && [ "${status[1]:-}" = true ]; then
+      case ${status[0]:-} in NoState|Starting|Running|'') ;; *) return 1 ;; esac
+    fi
+    if [ "$SECONDS" -lt "$until" ]; then sleep 1; fi
+  done
+  return 1
 }
 
 join_host_tailscale() {
-  local sys=$1 ts_host=$2 ts_sock ts_cli status rc up_input=/dev/null
+  local sys=$1 ts_host=$2 ts_sock ts_cli rc up_input=/dev/null reuse_state=0
   rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
   if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
     step "skip Tailscale join (--allow-unjoined)"
@@ -206,6 +166,7 @@ join_host_tailscale() {
     cat -- "$ts_authkey_file" > "$ts_key"
     [ -s "$ts_key" ] || die "Tailscale auth key file is empty"
   fi
+  if [ -s /nixos/var/lib/tailscale/tailscaled.state ]; then reuse_state=1; fi
   mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
   ts_run=$(mktemp -d)
   ts_sock=$ts_run/tailscaled.sock
@@ -222,8 +183,8 @@ join_host_tailscale() {
     die "temporary tailscaled did not become ready. See /nixos/var/log/tailscale-join.log"
   fi
 
-  status=$(tailscale_status "$ts_cli" "$ts_sock") || true
-  if [ -n "$ts_key" ] || ! tailscale_running "$status"; then
+  if [ -n "$ts_key" ] || [ "$reuse_state" -eq 0 ] ||
+    ! wait_for_tailscale "$ts_cli" "$ts_sock" reuse; then
     local ts_args=(--socket="$ts_sock" up --hostname="$ts_host")
     if [ -n "$ts_key" ]; then
       ts_args+=(--auth-key="file:$ts_key")
@@ -237,7 +198,14 @@ join_host_tailscale() {
       rc=0
       timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
       case $rc in
-        0) break ;;
+        0)
+          if wait_for_tailscale "$ts_cli" "$ts_sock" joined; then break; fi
+          if [ "$up_input" != /dev/null ]; then
+            ask_bool "Tailscale did not come online with an SSH address. Retry sign-in?" true
+            if [ "$reply_bool" = true ]; then continue; fi
+          fi
+          die "Tailscale did not come online with an SSH address. Check tailnet approval and /nixos/var/log/tailscale-join.log, then retry."
+          ;;
         130) exit 130 ;;
         124)
           [ "$up_input" != /dev/null ] || die "Tailscale sign-in timed out"
@@ -247,16 +215,11 @@ join_host_tailscale() {
         *) die "Tailscale join failed. See /nixos/var/log/tailscale-join.log" ;;
       esac
     done
-    status=$(tailscale_status "$ts_cli" "$ts_sock") || die "cannot verify Tailscale sign-in"
-    tailscale_running "$status" || die "Tailscale did not reach Running after sign-in"
   fi
   if [ -n "$ts_login_server" ]; then
     printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
     chmod 0644 /nixos/vps/tailscale-login-server
   fi
-  ts_ip=$(timeout --foreground 10 "$ts_cli" --socket="$ts_sock" ip -4 | head -n 1) || ts_ip=
-  ts_dns=$(python3 -c 'import json, sys; print(((json.load(sys.stdin).get("Self") or {}).get("DNSName") or "").rstrip("."))' <<< "$status")
-  [ -n "$ts_ip" ] || [ -n "$ts_dns" ] || die "Tailscale did not report an address for SSH"
   printf '%s\n' "$ts_ip" "$ts_dns" > /nixos/vps/tailscale-addr
   touch /nixos/vps/tailscale-joined
   stop_tailscale
@@ -275,7 +238,7 @@ post_install_summary() {
   if [ -n "$ts_ip" ]; then printf '   ssh admin@%s\n' "$ts_ip"; fi
   if [ -n "$ts_dns" ]; then printf '   ssh admin@%s\n' "$ts_dns"; fi
   if [ -z "$ts_ip" ] && [ -z "$ts_dns" ]; then
-    echo "   From the provider console, run sudo vps-join, then connect over SSH."
+    echo "   Using your separately provisioned lab access, run sudo vps-join, then connect over Tailscale SSH (standard provider consoles cannot log in)."
   fi
   printf '3. Confirm within %s seconds of boot or the server automatically rolls back to the old OS:\n' "$deadline"
   echo "   sudo vps-confirm"
@@ -294,6 +257,17 @@ post_install_summary() {
     sync
     reboot
   fi
+}
+
+check_grub_hook() {
+  local cfg=/boot/grub/grub.cfg
+  [ -r "$cfg" ] && [ -s "$cfg" ] ||
+    die "$cfg is missing, empty, or unreadable. Run sudo update-grub on the old OS, then retry."
+  awk '
+    { sub(/#.*/, "") }
+    /^[[:space:]]*((if|elif)[[:space:]][^;]*;[[:space:]]*)?((then|else)[[:space:]]+)?source[[:space:]]+["\047]?([^;[:space:]]*\/)?custom[.]cfg["\047]?([;[:space:]]|$)/ { found = 1 }
+    END { exit !found }
+  ' "$cfg" || die "$cfg does not load custom.cfg. Enable /etc/grub.d/41_custom and run sudo update-grub, then retry."
 }
 
 install_preflight() {
@@ -329,28 +303,29 @@ ensure_prereqs() {
   done
   if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then pkgs+=(ca-certificates); fi
   if [ "${#pkgs[@]}" -gt 0 ]; then install_host_packages "${pkgs[@]}"; fi
-  if ! python3 -c 'try: import tomllib
-except ImportError: import tomli' >/dev/null 2>&1; then
-    install_host_packages python3-tomli
-  fi
+
+}
+
+apt_update() {
+  local attempt
+  for ((attempt = 1; attempt <= 30; attempt++)); do
+    if apt-get -o APT::Update::Error-Mode=any update -qq; then return 0; fi
+    if [ "$attempt" -lt 30 ]; then sleep 10; fi
+  done
+  die "apt-get update failed after 30 attempts. Check the apt output, then retry."
 }
 
 install_host_packages() {
   command -v apt-get >/dev/null 2>&1 || die "missing host tools ($*) and apt-get is not available"
   step "install host tools: $*"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o DPkg::Lock::Timeout=300 update -qq || die "apt-get update failed"
+  apt_update
   apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >/dev/null || die "apt-get install failed"
 }
 
 read_config() {
   python3 - "$@" <<'PYTHON'
-import base64, re, shutil, struct, subprocess, sys
-
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib
+import base64, os, re, shutil, struct, subprocess, sys
 
 def valid_ssh_key(line):
     if not isinstance(line, str) or any(c in line for c in "\r\n\0"):
@@ -360,11 +335,7 @@ def valid_ssh_key(line):
         "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
         "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
     )
-    # A supplied authorized_keys line may begin with a quoted options field.
-    text = line.lstrip(" \t")
-    if re.split(r"[ \t]+", text, maxsplit=1)[0] not in key_types:
-        text = re.sub(r'^(?:"(?:\\.|[^"\\])*"|[^" \t])+[ \t]+', "", text, count=1)
-    parts = re.split(r"[ \t]+", text, maxsplit=2)
+    parts = re.split(r"[ \t]+", line, maxsplit=2)
     if len(parts) < 2 or parts[0] not in key_types:
         return False
     kind = parts[0]
@@ -413,14 +384,143 @@ def valid_ssh_key(line):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
 
+def valid_timezone(tz):
+    if (not isinstance(tz, str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*", tz)
+            or ".." in tz):
+        return False
+    zoneinfo = "/usr/share/zoneinfo"
+    if not os.path.isdir(zoneinfo):
+        return True
+    path = os.path.join(zoneinfo, tz)
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as zone:
+            return zone.read(4) == b"TZif"
+    except OSError:
+        return False
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+def fallback_load(text):
+    # The installer schema needs tables, scalars, and arrays of strings.
+    text = text.replace("\r\n", "\n")
+    basic = r'"(?:[^"\\\x00-\x08\x0a-\x1f\x7f]|\\(?:["\\btnfr]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}))*"'
+    literal = r"'[^'\x00-\x08\x0a-\x1f\x7f]*'"
+    string = rf"(?:{basic}|{literal})"
+    key = rf"(?:[A-Za-z0-9_-]+|{string})"
+    integer = r"(?:0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|[+-]?(?:0|[1-9](?:_?[0-9])*))"
+    comment = r"#[^\x00-\x08\x0a-\x1f\x7f]*"
+    gap = rf"(?:[ \t\n]|{comment})*"
+    pos = 0
+    data = {}
+    section = ()
+    explicit_tables = set()
+    dotted_tables = set()
+
+    def take(pattern):
+        nonlocal pos
+        match = re.compile(pattern).match(text, pos)
+        if match:
+            pos = match.end()
+            return match.group()
+
+    def expect(pattern, message):
+        token = take(pattern)
+        if token is None:
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"line {line}: {message}")
+        return token
+
+    def decode(token):
+        if token.startswith("'"):
+            return token[1:-1]
+        if not token.startswith('"'):
+            return token
+
+        def unescape(match):
+            escape = match[1]
+            if escape[0] in "uU":
+                code = int(escape[1:], 16)
+                if 0xD800 <= code <= 0xDFFF:
+                    raise ValueError("invalid Unicode escape")
+                return chr(code)
+            return {'"': '"', "\\": "\\", "b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r"}[escape]
+
+        return re.sub(r"\\(u.{4}|U.{8}|.)", unescape, token[1:-1])
+
+    def key_path():
+        parts = [decode(expect(key, "expected a key"))]
+        while take(r"[ \t]*\.[ \t]*"):
+            parts.append(decode(expect(key, "expected a key after '.'")))
+        return tuple(parts)
+
+    def table_at(parts):
+        table = data
+        for part in parts:
+            table = table.setdefault(part, {})
+            if not isinstance(table, dict):
+                raise ValueError("table conflicts with an existing value")
+        return table
+
+    def value():
+        if take(r"\["):
+            values = []
+            take(gap)
+            while not take(r"\]"):
+                values.append(decode(expect(string, "expected a quoted string in array")))
+                take(gap)
+                if not take(","):
+                    expect(r"\]", "expected ',' or ']'")
+                    break
+                take(gap)
+            return values
+        token = take(string)
+        if token is not None:
+            return decode(token)
+        token = take("true|false")
+        if token:
+            return token == "true"
+        return int(expect(integer, "invalid value"), 0)
+
+    while True:
+        take(gap)
+        if pos == len(text):
+            return data
+        if take(r"\[[ \t]*"):
+            section = key_path()
+            expect(r"[ \t]*\]", "invalid table header")
+            if section in explicit_tables or section in dotted_tables:
+                raise ValueError("duplicate table")
+            explicit_tables.add(section)
+            table_at(section)
+        else:
+            parts = section + key_path()
+            expect(r"[ \t]*=[ \t]*", "expected '='")
+            for depth in range(len(section) + 1, len(parts)):
+                parent = parts[:depth]
+                if parent in explicit_tables:
+                    raise ValueError("dotted key conflicts with an existing table")
+                dotted_tables.add(parent)
+            table = table_at(parts[:-1])
+            if parts[-1] in table:
+                raise ValueError("duplicate key")
+            table[parts[-1]] = value()
+        expect(rf"[ \t]*(?:{comment})?(?:\n|$)", "unexpected text at end of line")
+
 try:
     with open(sys.argv[1], "rb") as config_file:
-        config = tomllib.load(config_file)
+        config = tomllib.load(config_file) if tomllib else fallback_load(config_file.read().decode("utf-8"))
     name = config["name"]
     keys = config["admin"]["ssh_keys"]
     backup = config.get("backup", {}).get("to", "")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?", name):
         raise ValueError("name is missing or invalid")
+    if not valid_timezone(config.get("timezone", "UTC")):
+        raise ValueError("timezone is invalid")
     if not isinstance(keys, list) or not keys or not all(valid_ssh_key(key) for key in keys):
         raise ValueError("admin.ssh_keys contains a missing or invalid SSH public key")
     if not isinstance(backup, str):
@@ -433,14 +533,6 @@ print(int(bool(backup)))
 PYTHON
 }
 
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-install_preflight
-check_host_tailscaled
-check_tailscale_ready
-[ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
 # GRUB save_env fails on layered block devices, which can cause rollback boot loops.
 disk_ok(){
   local path=$1 src types t
@@ -453,86 +545,224 @@ disk_ok(){
     case $t in part|disk) ;; *) echo "$path is on $t ($src): GRUB needs plain partitions, not LVM, RAID or dm-crypt: stop, nothing changed"; exit 1 ;; esac
   done <<< "$types"
 }
-[ -d /boot/grub ] || die "/boot/grub not found: stop, nothing changed"
-disk_ok /; disk_ok /boot/grub
-need=@NEED_GB@   # pack.sh fills in the seven @...@ values
-check_disk_space "$need"
-[ ! -e /nix ] || [ -e /nix/unpacked ] || die "/nix exists already: stop, nothing changed"
-ensure_prereqs curl python3 zstd ssh-keygen grub-editenv pgrep ip
-if [ -n "$server_toml_file" ]; then read_config "$server_toml_file" >/dev/null; fi
-if [ -n "$restore_repo" ]; then
-  if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
-    [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
-      echo "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed" >&2; exit 1
-    }
-  elif [ -n "${RESTIC_PASSWORD:-}" ]; then
-    :
-  elif [ -t 0 ]; then
-    IFS= read -rs -p "Backup password: " restore_pw || restore_pw=
-    printf '\n' >&2
-    [ -n "$restore_pw" ] || { echo "backup password is empty: stop, nothing changed" >&2; exit 1; }
-    restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
-    chmod 600 "$restore_pw_file"
-    printf '%s\n' "$restore_pw" > "$restore_pw_file"
-    restore_pw=
-  else
-    echo "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed" >&2; exit 1
-  fi
-fi
 
-if [ -n "$restore_repo" ]; then
-  restore_script=$(dirname "$0")/restore.sh
-  if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ]; then
-    restore_tmp=$(mktemp)
-    chmod 0700 "$restore_tmp"
-    curl -fsS "$pub/restore.sh" -o "$restore_tmp" || { echo "download of restore.sh failed: stop, nothing changed" >&2; exit 1; }
-    restore_script=$restore_tmp
-  fi
-  if [ "$(sha256sum "$restore_script" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
-    echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
-  fi
-fi
-if [ -e /nix/unpacked ]; then step "system already here"; else step "download system"
-  # Unpack beside its final place while the checksum is made. Nothing from it runs before the checksum is right.
-  rm -rf /senorvps.part; mkdir /senorvps.part
-  got=$(curl -fsS "$pub/system.tar.zst" | tee >(tar -C /senorvps.part --zstd -xf - >&2 && echo 0 > /senorvps.part/tar-result || echo 1 > /senorvps.part/tar-result) | sha256sum | cut -d' ' -f1) || true   # a failed download fails the check below
-  for _ in $(seq 600); do [ -s /senorvps.part/tar-result ] && break; sleep 1; done
-  if [ "$got" != "@SYSTEM_SHA256@" ] || [ "$(cat /senorvps.part/tar-result)" != 0 ]; then rm -rf /senorvps.part; echo "download is damaged or not ours: stop, nothing changed"; exit 1; fi
-  touch /senorvps.part/nix/unpacked; mv /senorvps.part/nix /nix; rm -rf /senorvps.part; fi
-sys=$(cat /nix/first-system); step "unpacked $(basename "$sys")"
-"$sys/sw/bin/nix-store" --load-db < /nix/registration
-mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots; ln -sfn "$sys" /nix/var/nix/profiles/system-1-link; ln -sfn system-1-link /nix/var/nix/profiles/system
-ln -sfn /nix/var/nix/profiles /nix/var/nix/gcroots/profiles
-mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn /nixos /persist
-toml=/nixos/vps/server.toml.new
-if [ -n "$server_toml_file" ]; then
-  cp -- "$server_toml_file" "$toml" || { rm -f -- "$toml"; echo "copy of server.toml failed: stop" >&2; exit 1; }
+download_system() {
+if [ -e /nix/unpacked ]; then
+  step "system already here"
 else
-  curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop"; exit 1; }
-  if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
-    rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
+  step "download system"
+  if [ -e /senorvps.part ] || [ -L /senorvps.part ]; then
+    die "system download path already exists: /senorvps.part"
   fi
-fi
-rm -f /nixos/vps/disk.env
-mv -f -- "$toml" /nixos/vps/server.toml
-echo '@RELEASE_KEY@' > /nixos/vps/release.pub
-mid=
-if [ -r /etc/machine-id ]; then mid=$(tr -d '\n' < /etc/machine-id); fi
-if [ -z "$mid" ] && [ -r /nixos/etc/machine-id ]; then mid=$(tr -d '\n' < /nixos/etc/machine-id); fi
-if [ -z "$mid" ]; then mid=$(tr -d '-' < /proc/sys/kernel/random/uuid); fi
-printf '%s\n' "$mid" > /nixos/etc/machine-id
-keydir=/nixos/var/lib/vps/ssh
-if [ -s /etc/ssh/ssh_host_ed25519_key ] && [ -r /etc/ssh/ssh_host_ed25519_key.pub ]; then
-  install -m 600 /etc/ssh/ssh_host_ed25519_key "$keydir/host_ed25519"
-  install -m 644 /etc/ssh/ssh_host_ed25519_key.pub "$keydir/host_ed25519.pub"
-elif [ ! -s "$keydir/host_ed25519" ] || [ ! -s "$keydir/host_ed25519.pub" ]; then
-  rm -f -- "$keydir/host_ed25519" "$keydir/host_ed25519.pub"
-  ssh-keygen -q -t ed25519 -N "" -C senorvps -f "$keydir/host_ed25519" || die "cannot generate SSH host key: stop"
-  chmod 600 "$keydir/host_ed25519"
-  chmod 644 "$keydir/host_ed25519.pub"
-fi
-step "copy network settings"
-python3 - > /nixos/vps/network/10-uplink.network <<'P'
+  download_owned=1
+  mkdir -m 0700 /senorvps.part || die "cannot create the system download directory"
+  touch /senorvps.part/.senorvps-download
+  mkfifo /senorvps.part/archive
+  # Use one process group so cleanup can stop both branches of the download.
+  set -m
+  (
+    set +m
+    tar -C /senorvps.part --zstd -xf - < /senorvps.part/archive &
+    tar_pid=$!
+    trap 'wait "$tar_pid" 2>/dev/null || true; exit 143' TERM INT
+    got=$(curl -fsS "$pub/system.tar.zst" | tee /senorvps.part/archive | sha256sum) || got=
+    wait "$tar_pid" && [ -n "$got" ] && [ "${got%% *}" = "@SYSTEM_SHA256@" ]
+  ) &
+  download_pid=$!
+  set +m
+  if ! wait "$download_pid"; then
+    download_pid=
+    rm -rf /senorvps.part
+    echo "download is damaged or not ours: stop, nothing changed" >&2
+    exit 1
+  fi
+  download_pid=
+  touch /senorvps.part/nix/unpacked; mv /senorvps.part/nix /nix; rm -rf /senorvps.part; fi
+  download_owned=0
+}
+
+main() {
+  deadline=${DEADLINE:-900}
+  pub=${SENORVPS_PUB_URL:-@PUB_URL@}
+  server_toml_file=${SERVER_TOML_FILE:-}
+  ts_authkey_file=${TS_AUTHKEY_FILE:-}
+  ts_login_server=${TS_LOGIN_SERVER:-}
+  hostname_override=${VPS_HOSTNAME:-}
+  hostname_explicit=0
+  restore_repo=${VPS_RESTORE_REPO:-}
+  do_reboot=0
+  allow_unjoined=0
+  positional_deadline=0
+  restore_pw=
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --help|-h) usage; exit 0 ;;
+      --deadline)
+        [ $# -ge 2 ] || { echo "--deadline needs a value: stop, nothing changed" >&2; exit 1; }
+        deadline=$2; shift 2 ;;
+      --deadline=*) deadline=${1#*=}; shift ;;
+      --pub)
+        [ $# -ge 2 ] || { echo "--pub needs a value: stop, nothing changed" >&2; exit 1; }
+        pub=$2; shift 2 ;;
+      --pub=*) pub=${1#*=}; shift ;;
+      --server-toml)
+        [ $# -ge 2 ] || { echo "--server-toml needs a value: stop, nothing changed" >&2; exit 1; }
+        server_toml_file=$2; shift 2 ;;
+      --server-toml=*) server_toml_file=${1#*=}; shift ;;
+      --tailscale-authkey-file)
+        [ $# -ge 2 ] || { echo "--tailscale-authkey-file needs a value: stop, nothing changed" >&2; exit 1; }
+        ts_authkey_file=$2; shift 2 ;;
+      --tailscale-authkey-file=*) ts_authkey_file=${1#*=}; shift ;;
+      --tailscale-login-server)
+        [ $# -ge 2 ] || { echo "--tailscale-login-server needs a value: stop, nothing changed" >&2; exit 1; }
+        ts_login_server=$2; shift 2 ;;
+      --tailscale-login-server=*) ts_login_server=${1#*=}; shift ;;
+      --hostname)
+        [ $# -ge 2 ] || { echo "--hostname needs a value: stop, nothing changed" >&2; exit 1; }
+        hostname_override=$2; hostname_explicit=1; shift 2 ;;
+      --hostname=*) hostname_override=${1#*=}; hostname_explicit=1; shift ;;
+      --restore)
+        [ $# -ge 2 ] || { echo "--restore needs a value: stop, nothing changed" >&2; exit 1; }
+        restore_repo=$2; shift 2 ;;
+      --restore=*) restore_repo=${1#*=}; shift ;;
+      --allow-unjoined) allow_unjoined=1; shift ;;
+      --reboot) do_reboot=1; shift ;;
+      --no-reboot) do_reboot=0; shift ;;
+      -*)
+        echo "unknown option: $1: stop, nothing changed" >&2; usage >&2; exit 1 ;;
+      *)
+        if [ "$positional_deadline" -eq 0 ] && [[ $1 =~ ^[1-9][0-9]*$ ]]; then
+          deadline=$1; positional_deadline=1; shift
+        else
+          echo "unexpected argument: $1: stop, nothing changed" >&2; usage >&2; exit 1
+        fi
+        ;;
+    esac
+  done
+
+  [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
+  [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
+  if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
+    echo "hostname is empty: stop, nothing changed" >&2; exit 1
+  fi
+  if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
+    echo "--server-toml cannot be combined with --restore: stop, nothing changed" >&2; exit 1
+  fi
+  if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
+    echo "server.toml file not readable: $server_toml_file: stop, nothing changed" >&2; exit 1
+  fi
+  host_arch=$(uname -m)
+  [ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
+  cfg_name=server
+  if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
+
+  t0=$(date +%s)
+  ts_pid=
+  ts_key=
+  ts_run=
+  ts_ip=
+  ts_dns=
+  assume_yes=0
+  input_fd=0
+  tty_src=
+  if [ -t 0 ]; then tty_src=/dev/fd/0; fi
+  restore_pw_file=
+  restore_tmp=
+
+  download_owned=0
+  download_pid=
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  install_preflight
+  check_host_tailscaled
+  check_tailscale_ready
+  [ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
+  check_grub_hook
+  disk_ok /; disk_ok /boot/grub
+  need=@NEED_GB@   # pack.sh fills in the seven @...@ values
+  local install_lock
+  exec {install_lock}>/run/lock/senorvps-install
+  flock -n "$install_lock" || die "another packed install is running"
+  if [ ! -L /senorvps.part ] && [ -f /senorvps.part/.senorvps-download ]; then
+    step "remove interrupted system download"
+    rm -rf /senorvps.part
+  fi
+  check_disk_space "$need"
+  [ ! -e /nix ] || [ -e /nix/unpacked ] || die "/nix exists already: stop, nothing changed"
+  ensure_prereqs curl python3 zstd ssh-keygen grub-editenv pgrep ip
+  if [ -n "$server_toml_file" ]; then read_config "$server_toml_file" >/dev/null; fi
+  if [ -n "$restore_repo" ]; then
+    if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
+      [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
+        echo "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed" >&2; exit 1
+      }
+    elif [ -n "${RESTIC_PASSWORD:-}" ]; then
+      :
+    elif [ -t 0 ]; then
+      IFS= read -rs -p "Backup password: " restore_pw || restore_pw=
+      printf '\n' >&2
+      [ -n "$restore_pw" ] || { echo "backup password is empty: stop, nothing changed" >&2; exit 1; }
+      restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
+      chmod 600 "$restore_pw_file"
+      printf '%s\n' "$restore_pw" > "$restore_pw_file"
+      restore_pw=
+    else
+      echo "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed" >&2; exit 1
+    fi
+  fi
+
+  if [ -n "$restore_repo" ]; then
+    restore_script=$(dirname "$0")/restore.sh
+    if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ]; then
+      restore_tmp=$(mktemp)
+      chmod 0700 "$restore_tmp"
+      curl -fsS "$pub/restore.sh" -o "$restore_tmp" || { echo "download of restore.sh failed: stop, nothing changed" >&2; exit 1; }
+      restore_script=$restore_tmp
+    fi
+    if [ "$(sha256sum "$restore_script" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
+      echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
+    fi
+  fi
+  download_system
+  sys=$(cat /nix/first-system); step "unpacked $(basename "$sys")"
+  "$sys/sw/bin/nix-store" --load-db < /nix/registration
+  mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn /nixos /persist
+  toml=/nixos/vps/server.toml.new
+  if [ -n "$server_toml_file" ]; then
+    cp -- "$server_toml_file" "$toml" || { rm -f -- "$toml"; echo "copy of server.toml failed: stop" >&2; exit 1; }
+  else
+    curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop"; exit 1; }
+    if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
+      rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
+    fi
+  fi
+  if [ -z "$restore_repo" ] && ! read_config "$toml" >/dev/null; then
+    rm -f -- "$toml"
+    exit 1
+  fi
+  rm -f /nixos/vps/disk.env
+  mv -f -- "$toml" /nixos/vps/server.toml
+  echo '@RELEASE_KEY@' > /nixos/vps/release.pub
+  mid=
+  if [ -r /etc/machine-id ]; then mid=$(tr -d '\n' < /etc/machine-id); fi
+  if [ -z "$mid" ] && [ -r /nixos/etc/machine-id ]; then mid=$(tr -d '\n' < /nixos/etc/machine-id); fi
+  if [ -z "$mid" ]; then mid=$(tr -d '-' < /proc/sys/kernel/random/uuid); fi
+  printf '%s\n' "$mid" > /nixos/etc/machine-id
+  keydir=/nixos/var/lib/vps/ssh
+  if [ -s /etc/ssh/ssh_host_ed25519_key ] && [ -r /etc/ssh/ssh_host_ed25519_key.pub ]; then
+    install -m 600 /etc/ssh/ssh_host_ed25519_key "$keydir/host_ed25519"
+    install -m 644 /etc/ssh/ssh_host_ed25519_key.pub "$keydir/host_ed25519.pub"
+  elif [ ! -s "$keydir/host_ed25519" ] || [ ! -s "$keydir/host_ed25519.pub" ]; then
+    rm -f -- "$keydir/host_ed25519" "$keydir/host_ed25519.pub"
+    ssh-keygen -q -t ed25519 -N "" -C senorvps -f "$keydir/host_ed25519" || die "cannot generate SSH host key: stop"
+    chmod 600 "$keydir/host_ed25519"
+    chmod 644 "$keydir/host_ed25519.pub"
+  fi
+  step "copy network settings"
+  python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s, sys
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
 def route_hop(r, want_dev=None, need_gw=True):
@@ -590,51 +820,60 @@ for d in open(f):
 if g6: print(f"\n[Route]\nGateway={g6}\nGatewayOnLink=yes")
 if g4: print(f"\n[Route]\nGateway={g4}\nGatewayOnLink=yes")
 P
-if [ -n "$restore_repo" ]; then
-  step "restore data"
-  if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
-  bash "$restore_script" "$restore_repo"
-fi
-config=$(read_config /nixos/vps/server.toml)
-ts_host=${hostname_override:-${config%%$'\n'*}}
-backup_configured=${config##*$'\n'}
-toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
-if [ "$toml_sha" != "@TOML_SHA256@" ]; then
-  step "build system with custom or restored server.toml"
-  if ! src_dir=$(readlink -f "$sys/etc/vps/source") || [ ! -d "$src_dir" ]; then
-    echo "packed system source is missing: stop" >&2; exit 1
+  chmod 0644 /nixos/vps/network/10-uplink.network
+  if [ -n "$restore_repo" ]; then
+    step "restore data"
+    if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
+    bash "$restore_script" "$restore_repo"
   fi
-  echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
-  rebuilt=$(
-    NIX_REMOTE=local \
-    NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
-    "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
-      --no-link --print-out-paths --no-write-lock-file \
-      --option sandbox false \
-      --option build-users-group "" \
-      --option substituters "https://cache.nixos.org $pub/channel" \
-      "path:$src_dir#nixosConfigurations.${cfg_name}.config.system.build.toplevel" \
-      --override-input settings path:/nixos/vps/server.toml
-  ) || { echo "rebuild with custom or restored server.toml failed: stop" >&2; exit 1; }
-  [ -n "$rebuilt" ] && [ -x "$rebuilt/init" ] || { echo "rebuild with custom or restored server.toml produced no system: stop" >&2; exit 1; }
-  sys=$rebuilt
+  config=$(read_config /nixos/vps/server.toml)
+  ts_host=${hostname_override:-${config%%$'\n'*}}
+  backup_configured=${config##*$'\n'}
+  toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
+  if [ "$toml_sha" != "@TOML_SHA256@" ]; then
+    step "build system with custom or restored server.toml"
+    if ! src_dir=$(readlink -f "$sys/etc/vps/source") || [ ! -d "$src_dir" ]; then
+      echo "packed system source is missing: stop" >&2; exit 1
+    fi
+    echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
+    rebuilt=$(
+      NIX_REMOTE=local \
+      NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
+      "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
+        --no-link --print-out-paths --no-write-lock-file \
+        --option sandbox false \
+        --option build-users-group "" \
+        --option substituters "https://cache.nixos.org $pub/channel" \
+        "path:$src_dir#nixosConfigurations.${cfg_name}.config.system.build.toplevel" \
+        --override-input settings path:/nixos/vps/server.toml
+    ) || { echo "rebuild with custom or restored server.toml failed: stop" >&2; exit 1; }
+    [ -n "$rebuilt" ] && [ -x "$rebuilt/init" ] || { echo "rebuild with custom or restored server.toml produced no system: stop" >&2; exit 1; }
+    sys=$rebuilt
+  fi
+  [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_sha" ] ||
+    die "server.toml changed during the build. Retry with the final settings."
+  mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots
   ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
-fi
-sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
-if [ "$hostname_explicit" = 1 ]; then
-  printf '%s\n' "$hostname_override" > /nixos/vps/tailscale-hostname
-  chmod 0644 /nixos/vps/tailscale-hostname
-fi
-uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
-sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }
-params="rd.systemd.mount-extra=$(sub /sysroot/nix nix) rd.systemd.mount-extra=$(sub /sysroot/persist nixos) systemd.mount-extra=UUID=$uuid:/run/vps/disk:ext4:noatime"
-if [ "$(findmnt -no TARGET --target /boot/grub | head -1)" != / ]; then
-  mountpoint -q /run/vps/disk/boot || mount --bind /boot /run/vps/disk/boot
-  params="$params systemd.mount-extra=UUID=$bootuuid:/run/vps/disk/boot:$bootfs"
-fi
-printf 'UUID=%s\nGRUBDIR=/run/vps/disk/boot/grub\nPARAMS="%s"\n' "$uuid" "$params" > /nixos/vps/disk.env
-join_host_tailscale "$sys" "$ts_host"
-step "boot entry"
-TRIAL=install DEADLINE=$deadline "$sys/sw/bin/vps-boot" "$sys" trial
-grub-editenv /boot/grub/grubenv set vps_try=1; sync
-post_install_summary "$backup_configured"
+  ln -sfn system-1-link /nix/var/nix/profiles/system
+  ln -sfn /nix/var/nix/profiles /nix/var/nix/gcroots/profiles
+  printf '%s\n' "${toml_sha:0:16}" > /nixos/vps/update/toml
+  if [ "$hostname_explicit" = 1 ]; then
+    printf '%s\n' "$hostname_override" > /nixos/vps/tailscale-hostname
+    chmod 0644 /nixos/vps/tailscale-hostname
+  fi
+  uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
+  sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }
+  params="rd.systemd.mount-extra=$(sub /sysroot/nix nix) rd.systemd.mount-extra=$(sub /sysroot/persist nixos) systemd.mount-extra=UUID=$uuid:/run/vps/disk:ext4:noatime"
+  if [ "$(findmnt -no TARGET --target /boot/grub | head -1)" != / ]; then
+    mountpoint -q /run/vps/disk/boot || mount --bind /boot /run/vps/disk/boot
+    params="$params systemd.mount-extra=UUID=$bootuuid:/run/vps/disk/boot:$bootfs"
+  fi
+  printf 'UUID=%s\nGRUBDIR=/run/vps/disk/boot/grub\nPARAMS="%s"\n' "$uuid" "$params" > /nixos/vps/disk.env
+  join_host_tailscale "$sys" "$ts_host"
+  step "boot entry"
+  TRIAL=install DEADLINE=$deadline "$sys/sw/bin/vps-boot" "$sys" trial
+  grub-editenv /boot/grub/grubenv set vps_try=1; sync
+  post_install_summary "$backup_configured"
+}
+
+main "$@"

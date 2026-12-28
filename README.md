@@ -28,7 +28,7 @@ On minimal Debian as `root`, run `apt-get update && apt-get install -y curl`, th
 The wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional. For `agents.t3_first`, `""` installs the latest T3 Code release and a version pins the first install.
 
 1. Check that the server has joined your tailnet, reboot, and connect with `ssh admin@<tailscale-ip>`.
-2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install.
+2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install. Answer n if the SSH key or another setting was wrong.
 3. If prompted, enable HTTPS and MagicDNS, then run `sudo vps-join`. Check `sudo vps-status` and, once T3 Code is ready, run `sudo -u agent -H /home/agent/.local/bin/t3 pair` to pair a browser or app.
 4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines).
 

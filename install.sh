@@ -14,6 +14,7 @@ Configuration options:
   --name <name>                     server name (default: sanitized short hostname)
   --timezone <zone>                 time zone (default: detected or UTC)
   --ssh-key <key>                   admin SSH public key, repeatable
+  --ssh-keys-file <path>            file containing bare admin SSH public keys
   --agent-root                      allow the agent user sudo as root
   --t3-first <version>              initial T3 Code version (default: latest)
   --channel <url>                   update release channel URL (optional)
@@ -22,6 +23,7 @@ Configuration options:
   --backup-to <repo>                restic repository URL or path (optional)
   --fleet-slot <0..6>               fleet stagger slot (default 0)
   --fleet-peers <csv>               comma-separated fleet peers (optional)
+  --fleet-peer <peer>               append a fleet peer, repeatable
 
 Installer options:
   --server-toml <path>              skip the wizard and use an existing server.toml
@@ -116,8 +118,10 @@ validate_name() {
 }
 
 validate_timezone() {
-  [[ $1 =~ $timezone_re && $1 != *..* ]] &&
-    { [ ! -d /usr/share/zoneinfo ] || [ -f "/usr/share/zoneinfo/$1" ]; }
+  local zone=/usr/share/zoneinfo/$1
+  [[ $1 =~ $timezone_re && $1 != *..* ]] || return 1
+  [ ! -d /usr/share/zoneinfo ] ||
+    { [ -f "$zone" ] && [ "$(head -c 4 -- "$zone")" = TZif ]; }
 }
 
 validate_channel() {
@@ -141,19 +145,12 @@ validate_ssh_key() {
   local s=$1
   case $s in \#*) return 1 ;; esac
   [[ $s != *$'\n'* && $s != *$'\r'* ]] || return 1
-  [[ $s =~ $key_re ]] || return 1
+  [[ $s =~ $clean_key_re ]] || return 1
   if command -v python3 >/dev/null 2>&1; then
     check_toml_file - key "$s"
-  elif command -v ssh-keygen >/dev/null 2>&1; then
+  else
     printf '%s\n' "$s" | ssh-keygen -l -f - >/dev/null 2>&1
   fi
-}
-
-validate_clean_ssh_key() {
-  local s=$1
-  case $s in \#*) return 1 ;; esac
-  [[ $s != *$'\n'* && $s != *$'\r'* ]] || return 1
-  [[ $s =~ $clean_key_re ]] && validate_ssh_key "$s"
 }
 
 key_identity() {
@@ -209,7 +206,7 @@ load_detected_key_file() {
   while IFS= read -r line || [ -n "$line" ]; do
     cleaned=$(trim_space "$line")
     case $cleaned in ''|\#*) continue ;; esac
-    if validate_clean_ssh_key "$cleaned"; then
+    if validate_ssh_key "$cleaned"; then
       if ! key_exists "$cleaned"; then
         append_key "$cleaned"
         read -r key_type _ comment <<< "$cleaned"
@@ -311,12 +308,12 @@ validate_peer() {
   port=
   [[ $p != *$'\n'* && $p != *$'\r'* && $p != *' '* && $p != *$'\t'* ]] || return 1
   if [[ $p == \[* ]]; then
-    [[ $p =~ ^\[([0-9A-Fa-f:]+)\](:([0-9]{1,5}))?$ ]] || return 1
+    [[ $p =~ ^\[([0-9A-Fa-f:]+)\](:([1-9][0-9]{0,4}))?$ ]] || return 1
     host=${BASH_REMATCH[1]}
     port=${BASH_REMATCH[3]:-}
     validate_ipv6 "$host" || return 1
   else
-    [[ $p =~ ^([^:]+)(:([0-9]{1,5}))?$ ]] || return 1
+    [[ $p =~ ^([^:]+)(:([1-9][0-9]{0,4}))?$ ]] || return 1
     host=${BASH_REMATCH[1]}
     port=${BASH_REMATCH[3]:-}
     if [[ $host =~ ^[0-9.]+$ ]]; then
@@ -325,10 +322,7 @@ validate_peer() {
       validate_hostname "$host" || return 1
     fi
   fi
-  if [ -n "$port" ]; then
-    port=$((10#$port))
-    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then return 1; fi
-  fi
+  [ -z "$port" ] || [ "$port" -le 65535 ]
 }
 
 parse_peers() {
@@ -386,11 +380,7 @@ def valid_ssh_key(line):
         "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
         "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
     )
-    # A supplied authorized_keys line may begin with a quoted options field.
-    text = line.lstrip(" \t")
-    if re.split(r"[ \t]+", text, maxsplit=1)[0] not in key_types:
-        text = re.sub(r'^(?:"(?:\\.|[^"\\])*"|[^" \t])+[ \t]+', "", text, count=1)
-    parts = re.split(r"[ \t]+", text, maxsplit=2)
+    parts = re.split(r"[ \t]+", line, maxsplit=2)
     if len(parts) < 2 or parts[0] not in key_types:
         return False
     kind = parts[0]
@@ -438,6 +428,22 @@ def valid_ssh_key(line):
         [ssh_keygen, "-l", "-f", "-"], input=line + "\n", text=True,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
+
+def valid_timezone(tz):
+    if (not isinstance(tz, str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*", tz)
+            or ".." in tz):
+        return False
+    zoneinfo = "/usr/share/zoneinfo"
+    if not os.path.isdir(zoneinfo):
+        return True
+    path = os.path.join(zoneinfo, tz)
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as zone:
+            return zone.read(4) == b"TZif"
+    except OSError:
+        return False
 
 if check == "key":
     sys.exit(0 if valid_ssh_key(args[0]) else 1)
@@ -574,12 +580,9 @@ for table in ("admin", "agents", "updates", "backup", "fleet", "hosts"):
         bad(f"{table} must be a table")
 
 name = data.get("name")
-if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$", name):
+if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?", name):
     bad("name is missing or invalid")
-tz = data.get("timezone", "UTC")
-zoneinfo = "/usr/share/zoneinfo"
-if (not isinstance(tz, str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*", tz)
-        or ".." in tz or (os.path.isdir(zoneinfo) and not os.path.isfile(os.path.join(zoneinfo, tz)))):
+if not valid_timezone(data.get("timezone", "UTC")):
     bad("timezone is invalid")
 admin = data.get("admin", {})
 keys = admin.get("ssh_keys")
@@ -593,12 +596,12 @@ root = agents.get("root", False)
 if not isinstance(root, bool):
     bad("agents.root must be true or false")
 t3 = agents.get("t3_first", "")
-if not isinstance(t3, str) or not re.match(r"^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$", t3):
+if not isinstance(t3, str) or not re.fullmatch(r"|[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*", t3):
     bad("agents.t3_first is invalid")
 updates = data.get("updates", {})
 channel = updates.get("channel", "")
 ukeys = updates.get("keys", [])
-if not isinstance(channel, str) or not re.match(r"^$|^(https?|file)://[^\s'\"]+$", channel):
+if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s'\"]+", channel):
     bad("updates.channel is invalid")
 if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
     bad("updates.keys is invalid")
@@ -777,6 +780,17 @@ install_preflight() {
   if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
 }
 
+check_grub_hook() {
+  local cfg=/boot/grub/grub.cfg
+  [ -r "$cfg" ] && [ -s "$cfg" ] ||
+    die "$cfg is missing, empty, or unreadable. Run sudo update-grub on the old OS, then retry."
+  awk '
+    { sub(/#.*/, "") }
+    /^[[:space:]]*((if|elif)[[:space:]][^;]*;[[:space:]]*)?((then|else)[[:space:]]+)?source[[:space:]]+["\047]?([^;[:space:]]*\/)?custom[.]cfg["\047]?([;[:space:]]|$)/ { found = 1 }
+    END { exit !found }
+  ' "$cfg" || die "$cfg does not load custom.cfg. Enable /etc/grub.d/41_custom and run sudo update-grub, then retry."
+}
+
 direct_preflight() {
   [ "$(uname -s)" = Linux ] || die "install.sh must run on Linux"
   host_arch=$(uname -m)
@@ -788,7 +802,7 @@ direct_preflight() {
   command -v findmnt >/dev/null 2>&1 || die "findmnt is required"
   command -v lsblk >/dev/null 2>&1 || die "lsblk is required"
   [ "$(findmnt -no FSTYPE /)" = ext4 ] || die "disk is not ext4: stop, nothing changed"
-  [ -d /boot/grub ] || die "/boot/grub not found: stop, nothing changed"
+  check_grub_hook
   disk_ok /
   disk_ok /boot/grub
   check_disk_space 10
@@ -805,6 +819,15 @@ check_disk_space() {
   [[ $free =~ ^[0-9]+$ ]] || die "cannot determine free space on /"
   [ "$free" -ge "$required" ] ||
     die "disk space on /: $free bytes free, $required bytes required. Free space on / or expand the root disk, then retry."
+}
+
+apt_update() {
+  local attempt
+  for ((attempt = 1; attempt <= 30; attempt++)); do
+    if apt-get -o APT::Update::Error-Mode=any update -qq; then return 0; fi
+    if [ "$attempt" -lt 30 ]; then sleep 10; fi
+  done
+  die "apt-get update failed after 30 attempts. Check the apt output, then retry."
 }
 
 ensure_prereqs() {
@@ -828,7 +851,7 @@ ensure_prereqs() {
     command -v apt-get >/dev/null 2>&1 || die "missing host tools (${pkgs[*]}) and apt-get is not available"
     step "install host tools: ${pkgs[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get -o DPkg::Lock::Timeout=300 update -qq || die "apt-get update failed"
+    apt_update
     apt-get -o DPkg::Lock::Timeout=300 install -y -qq "${pkgs[@]}" >/dev/null || die "apt-get install failed"
   fi
 }
@@ -960,7 +983,7 @@ P
 }
 
 join_required() {
-  die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing"
+  die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for labs with separately provisioned access"
 }
 
 check_tailscale_ready() {
@@ -992,16 +1015,56 @@ stop_tailscale() {
 }
 
 tailscale_status() {
-  timeout --foreground 10 "$1" --socket="$2" status --json 2>/dev/null
+  { timeout --signal=KILL "${3:-2}" "$1" --socket="$2" status --json 2>/dev/null || true; } |
+    python3 -c '
+import ipaddress, json, re, sys
+
+status = json.load(sys.stdin)
+node = status.get("Self") or {}
+state = status.get("BackendState") or ""
+if not re.fullmatch(r"[A-Za-z]*", state):
+    state = ""
+ip = ""
+for address in node.get("TailscaleIPs") or status.get("TailscaleIPs") or []:
+    try:
+        candidate = ipaddress.IPv4Address(address)
+    except ValueError:
+        continue
+    if not candidate.is_unspecified:
+        ip = str(candidate)
+        break
+dns = (node.get("DNSName") or "").removesuffix(".")
+label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+if len(dns) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*", dns):
+    dns = ""
+print(state, "true" if node.get("Online") is True else "false", ip, dns, sep="\n")
+' 2>/dev/null
 }
 
-tailscale_running() {
-  python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")' \
-    <<< "$1" 2>/dev/null
+wait_for_tailscale() {
+  local cli=$1 sock=$2 mode=$3 remaining
+  local until=$((SECONDS + 15))
+  local -a status
+  while [ "$SECONDS" -lt "$until" ]; do
+    remaining=$((until - SECONDS))
+    if [ "$remaining" -gt 2 ]; then remaining=2; fi
+    mapfile -t status < <(tailscale_status "$cli" "$sock" "$remaining")
+    if [ "${status[0]:-}" = Running ] && [ "${status[1]:-}" = true ] &&
+      { [ -n "${status[2]:-}" ] || [ -n "${status[3]:-}" ]; }; then
+      ts_ip=${status[2]:-}
+      ts_dns=${status[3]:-}
+      return 0
+    fi
+    if [ "$mode" = reuse ] && [ "${status[1]:-}" = true ]; then
+      case ${status[0]:-} in NoState|Starting|Running|'') ;; *) return 1 ;; esac
+    fi
+    if [ "$SECONDS" -lt "$until" ]; then sleep 1; fi
+  done
+  return 1
 }
 
 join_host_tailscale() {
-  local sys=$1 ts_host=$2 ts_sock ts_cli status rc up_input=/dev/null
+  local sys=$1 ts_host=$2 ts_sock ts_cli rc up_input=/dev/null reuse_state=0
   rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
   if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
     step "skip Tailscale join (--allow-unjoined)"
@@ -1015,6 +1078,7 @@ join_host_tailscale() {
     cat -- "$ts_authkey_file" > "$ts_key"
     [ -s "$ts_key" ] || die "Tailscale auth key file is empty"
   fi
+  if [ -s /nixos/var/lib/tailscale/tailscaled.state ]; then reuse_state=1; fi
   mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
   ts_run=$(mktemp -d)
   ts_sock=$ts_run/tailscaled.sock
@@ -1031,8 +1095,8 @@ join_host_tailscale() {
     die "temporary tailscaled did not become ready. See /nixos/var/log/tailscale-join.log"
   fi
 
-  status=$(tailscale_status "$ts_cli" "$ts_sock") || true
-  if [ -n "$ts_key" ] || ! tailscale_running "$status"; then
+  if [ -n "$ts_key" ] || [ "$reuse_state" -eq 0 ] ||
+    ! wait_for_tailscale "$ts_cli" "$ts_sock" reuse; then
     local ts_args=(--socket="$ts_sock" up --hostname="$ts_host")
     if [ -n "$ts_key" ]; then
       ts_args+=(--auth-key="file:$ts_key")
@@ -1046,7 +1110,14 @@ join_host_tailscale() {
       rc=0
       timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
       case $rc in
-        0) break ;;
+        0)
+          if wait_for_tailscale "$ts_cli" "$ts_sock" joined; then break; fi
+          if [ "$up_input" != /dev/null ]; then
+            ask_bool "Tailscale did not come online with an SSH address. Retry sign-in?" true
+            if [ "$reply_bool" = true ]; then continue; fi
+          fi
+          die "Tailscale did not come online with an SSH address. Check tailnet approval and /nixos/var/log/tailscale-join.log, then retry."
+          ;;
         130) exit 130 ;;
         124)
           [ "$up_input" != /dev/null ] || die "Tailscale sign-in timed out"
@@ -1056,16 +1127,11 @@ join_host_tailscale() {
         *) die "Tailscale join failed. See /nixos/var/log/tailscale-join.log" ;;
       esac
     done
-    status=$(tailscale_status "$ts_cli" "$ts_sock") || die "cannot verify Tailscale sign-in"
-    tailscale_running "$status" || die "Tailscale did not reach Running after sign-in"
   fi
   if [ -n "$ts_login_server" ]; then
     printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
     chmod 0644 /nixos/vps/tailscale-login-server
   fi
-  ts_ip=$(timeout --foreground 10 "$ts_cli" --socket="$ts_sock" ip -4 | head -n 1) || ts_ip=
-  ts_dns=$(python3 -c 'import json, sys; print(((json.load(sys.stdin).get("Self") or {}).get("DNSName") or "").rstrip("."))' <<< "$status")
-  [ -n "$ts_ip" ] || [ -n "$ts_dns" ] || die "Tailscale did not report an address for SSH"
   printf '%s\n' "$ts_ip" "$ts_dns" > /nixos/vps/tailscale-addr
   touch /nixos/vps/tailscale-joined
   stop_tailscale
@@ -1084,7 +1150,7 @@ post_install_summary() {
   if [ -n "$ts_ip" ]; then printf '   ssh admin@%s\n' "$ts_ip"; fi
   if [ -n "$ts_dns" ]; then printf '   ssh admin@%s\n' "$ts_dns"; fi
   if [ -z "$ts_ip" ] && [ -z "$ts_dns" ]; then
-    echo "   From the provider console, run sudo vps-join, then connect over SSH."
+    echo "   Using your separately provisioned lab access, run sudo vps-join, then connect over Tailscale SSH (standard provider consoles cannot log in)."
   fi
   printf '3. Confirm within %s seconds of boot or the server automatically rolls back to the old OS:\n' "$deadline"
   echo "   sudo vps-confirm"
@@ -1186,6 +1252,8 @@ direct_install() {
   toml_before=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
   step "build system"
   sys=$(build_system "$cfg_name") || die "system build failed: stop"
+  [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_before" ] ||
+    die "server.toml changed during the build. Retry with the final settings."
   printf '%s\n' "$sys" > /nix/first-system
   mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots
   ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
@@ -1200,13 +1268,50 @@ direct_install() {
     if [ "$toml_after" != "$toml_before" ]; then
       step "rebuild system with restored server.toml"
       sys=$(build_system "$cfg_name") || die "rebuild with restored server.toml failed: stop"
+      [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_after" ] ||
+        die "server.toml changed during the build. Retry with the final settings."
       printf '%s\n' "$sys" > /nix/first-system
       ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
       ln -sfn system-1-link /nix/var/nix/profiles/system
     fi
+    toml_before=$toml_after
   fi
-  sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
+  printf '%s\n' "${toml_before:0:16}" > /nixos/vps/update/toml
   arm_trial "$sys"
+}
+
+prompt_channel_keys() {
+  local advanced=$1
+  [ -n "$channel" ] || return 0
+  if [ "$advanced" = true ] || [ -z "$channel_key" ]; then
+    while :; do
+      if [ -n "$channel_key" ]; then
+        prompt_line "Cache public key (Enter to keep current): " "$channel_key"
+      else
+        prompt_line "Cache public key: " ""
+      fi
+      if valid_token "$reply"; then
+        channel_key=$reply
+        break
+      fi
+      echo "A cache public key is required when a channel is set." >&2
+    done
+  fi
+  if [ -z "$pub" ] && [ -z "$dry_run" ] &&
+    { [ "$advanced" = true ] || [ -z "$release_key" ]; }; then
+    while :; do
+      if [ -n "$release_key" ]; then
+        prompt_line "Minisign release public key (required, Enter to keep current): " "$release_key"
+      else
+        prompt_line "Minisign release public key (required): " ""
+      fi
+      if valid_token "$reply"; then
+        release_key=$reply
+        break
+      fi
+      echo "A minisign release public key is required when a channel is set." >&2
+    done
+  fi
 }
 
 setup_wizard() {
@@ -1253,7 +1358,10 @@ setup_wizard() {
     if [ "$add_more" -eq 0 ]; then break; fi
   done
   ask_bool "Configure advanced options (timezone, agent root, T3 version, updates, backups, fleet)?" false
-  if [ "$reply_bool" = false ]; then return; fi
+  if [ "$reply_bool" = false ]; then
+    prompt_channel_keys false
+    return
+  fi
   while :; do
     prompt_line "Timezone [$timezone]: " "$timezone"
     if validate_timezone "$reply"; then
@@ -1284,34 +1392,7 @@ setup_wizard() {
     fi
     echo "Invalid URL. Use http://, https://, or file://." >&2
   done
-  if [ -n "$channel" ]; then
-    while :; do
-      if [ -n "$channel_key" ]; then
-        prompt_line "Cache public key (Enter to keep current): " "$channel_key"
-      else
-        prompt_line "Cache public key: " ""
-      fi
-      if valid_token "$reply"; then
-        channel_key=$reply
-        break
-      fi
-      echo "A cache public key is required when a channel is set." >&2
-    done
-    if [ -z "$pub" ] && [ -z "$dry_run" ]; then
-      while :; do
-        if [ -n "$release_key" ]; then
-          prompt_line "Minisign release public key (required, Enter to keep current): " "$release_key"
-        else
-          prompt_line "Minisign release public key (required): " ""
-        fi
-        if valid_token "$reply"; then
-          release_key=$reply
-          break
-        fi
-        echo "A minisign release public key is required when a channel is set." >&2
-      done
-    fi
-  fi
+  prompt_channel_keys true
   while :; do
     prompt_line "Backup target [${backup_to:-off}] (clear to turn off): " "$backup_to"
     if [ "$reply" = clear ]; then reply=; fi
@@ -1356,6 +1437,7 @@ main() {
   timezone=${VPS_TIMEZONE:-}
   ssh_keys=()
   ssh_keys_explicit=0
+  config_explicit=0
   agent_root=0
   t3_first=
   channel=
@@ -1402,10 +1484,20 @@ main() {
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  local actual_sha256 key_val pub_installer require_release_key staged_profile
+  local actual_sha256 key_val pub_installer require_release_key staged_profile recorded_sha
+  local staged_toml=/nixos/vps/server.toml staged_digest=/nixos/vps/update/toml
   local delegate_args=()
 
+  if [[ -v VPS_NAME || -v VPS_TIMEZONE || -v VPS_SSH_KEYS_FILE || -n "$pub" ]]; then
+    config_explicit=1
+  fi
   while [ $# -gt 0 ]; do
+    case ${1%%=*} in
+      --name|--timezone|--ssh-key|--ssh-keys-file|--agent-root|--t3-first|--t3-version|\
+      --channel|--channel-key|--backup-to|--fleet-slot|--fleet-peer|--fleet-peers|\
+      --server-toml|--restore|--release-key|--flake|--pub)
+        config_explicit=1 ;;
+    esac
     case $1 in
       -h|--help)
         usage
@@ -1438,13 +1530,24 @@ main() {
         ssh_keys_explicit=1
         shift
         ;;
+      --ssh-keys-file)
+        [ $# -ge 2 ] || die "--ssh-keys-file needs a path"
+        load_key_file "$2" 1
+        ssh_keys_explicit=1
+        shift 2
+        ;;
+      --ssh-keys-file=*)
+        load_key_file "${1#*=}" 1
+        ssh_keys_explicit=1
+        shift
+        ;;
       --agent-root) agent_root=1; shift ;;
-      --t3-first)
-        [ $# -ge 2 ] || die "--t3-first needs a value"
+      --t3-first|--t3-version)
+        [ $# -ge 2 ] || die "$1 needs a value"
         t3_first=$2
         shift 2
         ;;
-      --t3-first=*) t3_first=${1#*=}; shift ;;
+      --t3-first=*|--t3-version=*) t3_first=${1#*=}; shift ;;
       --channel)
         [ $# -ge 2 ] || die "--channel needs a value"
         channel=$2
@@ -1481,6 +1584,16 @@ main() {
         shift 2
         ;;
       --fleet-peers=*) fleet_peers_csv=${1#*=}; shift ;;
+      --fleet-peer)
+        [ $# -ge 2 ] && validate_peer "$2" || die "--fleet-peer needs a valid peer"
+        fleet_peers_csv=${fleet_peers_csv:+$fleet_peers_csv,}$2
+        shift 2
+        ;;
+      --fleet-peer=*)
+        validate_peer "${1#*=}" || die "--fleet-peer needs a valid peer"
+        fleet_peers_csv=${fleet_peers_csv:+$fleet_peers_csv,}${1#*=}
+        shift
+        ;;
       --server-toml)
         [ $# -ge 2 ] || die "--server-toml needs a value"
         server_toml_file=$2
@@ -1591,15 +1704,22 @@ main() {
     check_host_tailscaled
     check_tailscale_ready
     staged_profile=/nix/var/nix/profiles/system-1-link
-    if [ "$assume_yes" -eq 0 ] && [ -x "$staged_profile/init" ] &&
-      [ -r /nixos/vps/server.toml ] && [ -s /nixos/vps/disk.env ]; then
-      ask_bool "Existing staged SeñorVPS install found. Retry trial boot?" true
-      if [ "$reply_bool" = true ]; then
-        if [ -n "$pub" ]; then direct_preflight; fi
-        ensure_prereqs python3 ssh-keygen grub-editenv pgrep
-        validate_toml_file /nixos/vps/server.toml
-        arm_trial "$(readlink -f "$staged_profile")"
-        return
+    if [ "$config_explicit" -eq 0 ] && [ -x "$staged_profile/init" ] &&
+      [ -r "$staged_toml" ] && [ -s /nixos/vps/disk.env ] && [ -f "$staged_digest" ]; then
+      actual_sha256=$(sha256sum < "$staged_toml") || die "cannot hash staged server.toml"
+      recorded_sha=$(cat "$staged_digest") || die "cannot read the staged build digest"
+      if [ "${actual_sha256:0:16}" != "$recorded_sha" ]; then
+        step "server.toml changed since the staged build. Rebuilding with the updated settings."
+        server_toml_file=$staged_toml
+        if [ -r /nixos/vps/release.pub ]; then release_key=$(cat /nixos/vps/release.pub); fi
+      elif [ "$assume_yes" -eq 0 ]; then
+        ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to change settings)" true
+        if [ "$reply_bool" = true ]; then
+          ensure_prereqs python3 ssh-keygen grub-editenv pgrep
+          validate_toml_file "$staged_toml"
+          arm_trial "$(readlink -f "$staged_profile")"
+          return
+        fi
       fi
     fi
     if [ "$assume_yes" -eq 0 ] && [ -z "$server_toml_file" ] && [ -z "$restore_repo" ] &&

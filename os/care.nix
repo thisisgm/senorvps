@@ -285,7 +285,16 @@ let
       up_args=(up --hostname="$hostname_name")
       if [ -n "$auth_key" ]; then up_args+=(--auth-key="file:$auth_key"); fi
       if [ -n "$login_server" ]; then up_args+=(--login-server="$login_server"); fi
-      tailscale "''${up_args[@]}"
+      up_status=0
+      timeout --foreground 300 tailscale "''${up_args[@]}" || up_status=$?
+      case $up_status in
+        0) ;;
+        124)
+          echo "Tailscale sign-in timed out. Complete sign-in, then retry: sudo vps-join" >&2
+          exit 1
+          ;;
+        *) exit "$up_status" ;;
+      esac
     fi
     mkdir -p /persist/vps
     if [ "$hostname_explicit" = 1 ]; then
