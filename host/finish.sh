@@ -7,7 +7,7 @@ fi
 [ -e /etc/NIXOS ] && mountpoint -q /run/vps/disk || { echo "not the new system: stop"; exit 1; }
 # Confirmed in this run, or earlier: then the boot menu already starts the new system by itself, and this is no trial start
 if [ ! -e /run/vps-confirmed ]; then
-  grub-editenv /run/vps/disk/boot/grub/grubenv list | grep -qx vps_default=1 && ! grep -q vps.trial /proc/cmdline || { echo "not confirmed: stop"; exit 1; }
+  grep -qx vps_default=1 < <(grub-editenv /run/vps/disk/boot/grub/grubenv list) && ! grep -q vps.trial /proc/cmdline || { echo "not confirmed: stop"; exit 1; }
 fi
 [ -d /run/vps/disk/nixos/vps ] && [ -d /run/vps/disk/nix/store ] || { echo "unexpected disk layout: stop"; exit 1; }
 before=$(df --output=used -BM /run/vps/disk | tail -1)

@@ -644,19 +644,6 @@ let
   trialState = ''
     live_trial_snapshot=/run/vps-trial-snapshot
     trial_files=(/persist/vps/boot/trial /nix/var/nix/gcroots/vps-trial trying toml toml.new toml-confirmed broken-before /run/vps-live-trial reboot-pending)
-    snapshot_trial() {
-      local env file
-      env=$(grub-editenv "$GRUBDIR/grubenv" list)
-      trial_snapshot=$(mktemp -d /run/vps-trial.XXXXXX)
-      if grep -qx vps_try=1 <<< "$env"; then
-        echo 1 > "$trial_snapshot/vps_try"
-      else
-        echo 0 > "$trial_snapshot/vps_try"
-      fi
-      for file in "''${trial_files[@]}" "$GRUBDIR/custom.cfg"; do
-        if [ -e "$file" ] || [ -L "$file" ]; then cp -a -- "$file" "$trial_snapshot/"; fi
-      done
-    }
     restore_trial() {
       local file saved prior_try
       prior_try=$(cat "$trial_snapshot/vps_try")
@@ -789,6 +776,19 @@ let
       : > broken-before
       b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
       if [ -s broken-before ]; then say "before update to $v already broken:$(cat broken-before)"; fi
+    }
+    snapshot_trial() {
+      local env file
+      env=$(grub-editenv "$GRUBDIR/grubenv" list)
+      trial_snapshot=$(mktemp -d /run/vps-trial.XXXXXX)
+      if grep -qx vps_try=1 <<< "$env"; then
+        echo 1 > "$trial_snapshot/vps_try"
+      else
+        echo 0 > "$trial_snapshot/vps_try"
+      fi
+      for file in "''${trial_files[@]}" "$GRUBDIR/custom.cfg"; do
+        if [ -e "$file" ] || [ -L "$file" ]; then cp -a -- "$file" "$trial_snapshot/"; fi
+      done
     }
     stage_trial() {
       TRIAL=update vps-boot "$new" trial || return 1
@@ -1178,8 +1178,11 @@ let
     done < <(
       rc=0
       LC_ALL=C find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 2> "$c/scan.err" 3>&- || rc=$?
-      if [ "$rc" -ne 0 ] && ! { [ "$rc" -eq 1 ] && [ -s "$c/scan.err" ] &&
-        ! LC_ALL=C grep -qvE ': (Permission denied|No such file or directory)$' "$c/scan.err" 3>&-; }; then
+      grep_rc=0
+      if [ "$rc" -eq 1 ] && [ -s "$c/scan.err" ]; then
+        LC_ALL=C grep -qvE ': (Permission denied|No such file or directory)$' "$c/scan.err" 3>&- || grep_rc=$?
+      fi
+      if [ "$rc" -ne 0 ] && [ "$grep_rc" -ne 1 ]; then
         degraded "SQLite: database scan did not finish"
       fi
     )
