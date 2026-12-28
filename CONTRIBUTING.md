@@ -69,7 +69,7 @@ shellcheck -s bash -S warning os/agent/*.sh
 Run these on the build or test server, not on a normal machine:
 
 - `host/newest.sh` writes `os/pkgs/newest.json`, pinning the newest official programs and their checksums.
-- `host/release.sh <version> <break> <urgent> [kernel]` copies `flake.nix`, `flake.lock`, `server.toml` and `os/`, sets `os/release.nix`, builds the system, runs the flake checks and writes the signed release to the channel.
+- `host/release.sh <version> <break> <urgent> [kernel] [tuned_gcc]` copies `flake.nix`, `flake.lock`, `server.toml` and `os/`, sets `os/release.nix`, builds the system, runs the flake checks and writes the signed release to the channel. The optional fifth argument `tuned_gcc` is `true` or `false` (default `false`).
 - `host/pack.sh` builds the first-install archive and the installer with its checksum, key and disk space requirement filled in.
 - `host/publish.sh <version>` makes a release the newest one in the channel.
 - `apt-tables/tables.sh <folder>` regenerates `os/tables/` from Ubuntu's `Contents-amd64` and `Packages` lists.

@@ -9,7 +9,7 @@ if ! [[ "$v" =~ ^[1-9][0-9]*$ ]]; then
 fi
 [[ "$u" == true || "$u" == false ]] || { echo "invalid urgent flag: $u" >&2; exit 1; }
 [[ "$tg" == true || "$tg" == false ]] || { echo "invalid tuned_gcc flag: $tg" >&2; exit 1; }
-rev=$(jq -r '.nodes.nixpkgs.locked.rev' /s/src/flake.lock)
+rev=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile /s/src/flake.lock)).nodes.nixpkgs.locked.rev')
 [ -n "$rev" ] && [ "$rev" != null ] || { echo "no nixpkgs rev in /s/src/flake.lock" >&2; exit 1; }
 M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/${rev}#minisign^out" | head -1)/bin/minisign   # same version as on the servers
 mkdir -p /s/pub/channel

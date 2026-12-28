@@ -15,7 +15,7 @@ let
 in
 {
   options.vps = {
-    name = option (types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?") "Name of the server.";
+    name = option (types.strMatching "[a-zA-Z0-9_]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?") "Name of the server.";
     timezone = optional types.singleLineStr "UTC" "Time zone, for example Europe/Berlin.";
     hosts =
       optional (types.attrsOf types.singleLineStr) { }
@@ -28,7 +28,7 @@ in
     updates.window =
       optional types.singleLineStr "04:00"
         "When updates may be installed, as a systemd calendar time.";
-    updates.channel = option (types.strMatching "https?://[^[:space:]'\"]+") "Address of the signed releases.";
+    updates.channel = option (types.strMatching "(https?|file)://[^[:space:]'\"]+") "Address of the signed releases.";
     updates.keys = option (types.nonEmptyListOf types.singleLineStr) "Public keys that releases must be signed with.";
     updates.max_defer_days =
       optional types.ints.positive 7

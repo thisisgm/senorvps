@@ -23,7 +23,7 @@ in
   system = self.nixosConfigurations.server.config.system.build.toplevel;
   formatting = pkgs.nixfmt-tree.check nixFiles;
   bad-config =
-    if builtins.any (assertion: !assertion.assertion) badConfig.config.assertions then
+    if lib.any (a: !a.assertion && lib.hasInfix "backup.to" a.message) badConfig.config.assertions then
       pkgs.runCommandLocal "check-bad-config" { } "touch $out"
     else
       throw "vps.backup.to password guard did not reject a URL holding a password";
