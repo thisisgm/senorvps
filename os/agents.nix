@@ -532,6 +532,7 @@ in
         dejavu_fonts
       ];
     };
+    environment.pathsToLink = [ "/share/senorvps" ];
     environment.systemPackages =
       with pkgs;
       [
