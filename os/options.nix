@@ -15,7 +15,7 @@ let
 in
 {
   options.vps = {
-    name = option (types.strMatching "[a-zA-Z0-9_]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?") "Name of the server.";
+    name = option (types.strMatching "[a-zA-Z0-9]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?") "Name of the server.";
     timezone = optional types.singleLineStr "UTC" "Time zone, for example Europe/Berlin.";
     hosts =
       optional (types.attrsOf types.singleLineStr) { }

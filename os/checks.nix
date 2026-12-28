@@ -33,7 +33,9 @@ in
         nativeBuildInputs = [ pkgs.shellcheck ];
       }
       ''
-        find ${scriptFiles}/host ${scriptFiles}/tests ${scriptFiles}/apt-tables -name '*.sh' -exec shellcheck -S warning {} +
+        for d in host tests apt-tables; do
+          if [ -d "${scriptFiles}/$d" ]; then find "${scriptFiles}/$d" -name '*.sh' -exec shellcheck -S warning {} +; fi
+        done
         shellcheck -s bash -S warning ${scriptFiles}/os/agent/*.sh
         touch $out
       '';

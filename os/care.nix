@@ -116,18 +116,20 @@ let
     [ "$(readlink -f "$new/kernel-modules")" = "$(readlink -f "$booted/kernel-modules")" ] || same=0
     "$new/bin/switch-to-configuration" check || same=0
     if [ $same = 0 ]; then
+      pending=""; pending_urgent=$urgent
+      if [ -e reboot-pending ]; then
+        pending_urgent_old=false
+        read -r pending pending_urgent_old < reboot-pending || true
+        case $pending_urgent_old in true) pending_urgent=true ;; *) pending_urgent=false ;; esac
+        if [ "$urgent" = true ]; then pending_urgent=true; fi
+        case $pending in ""|*[!0-9]*) pending="" ;; esac
+      fi
+      effective_urgent=$pending_urgent
       last=$(stat -c %Y last-reboot 2>/dev/null || echo 0)
-      if [ "$urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
+      if [ "$effective_urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
       if ! vps-t3-idle; then
         now_ts=$(date +%s)
-        pending=$now_ts; pending_urgent=$urgent
-        if [ -e reboot-pending ]; then
-          pending_urgent_old=false
-          read -r pending pending_urgent_old < reboot-pending || true
-          case $pending in ""|*[!0-9]*) pending=$now_ts ;; esac
-          case $pending_urgent_old in true) pending_urgent=true ;; *) pending_urgent=false ;; esac
-          if [ "$urgent" = true ]; then pending_urgent=true; fi
-        fi
+        [ -n "$pending" ] || pending=$now_ts
         echo "$pending $pending_urgent" > reboot-pending
         elapsed=$(( $(date +%s) - pending ))
         if [ "$pending_urgent" = true ]; then limit=$(( ${toString settings.updates.urgent_defer_hours} * 3600 )); else limit=$(( ${toString settings.updates.max_defer_days} * 86400 )); fi
@@ -143,10 +145,14 @@ let
     L=''${VPS_LIMIT:-300}; echo waiting > /run/vps-switch
     systemd-run -q --collect --unit=vps-undo "$old/sw/bin/bash" -c "$old/sw/bin/sleep $((L+120)); exec 8>/run/vps-switch.lock; $old/sw/bin/flock 8; if [ \"\$($old/sw/bin/cat /run/vps-switch)\" = keep ]; then exit 0; fi; echo undoing > /run/vps-switch; $old/bin/switch-to-configuration test"
     ok=1; "$new/bin/switch-to-configuration" test || ok=0
-    if [ "$ok" = 1 ] && why=$(vps-health "$L"); then
-      exec 8>/run/vps-switch.lock; flock 8
-      if [ "$(cat /run/vps-switch)" = waiting ] && systemctl is-active -q vps-undo; then echo keep > /run/vps-switch; else ok=0; why="undo timer fired before confirmation"; fi
-      flock -u 8
+    if [ "$ok" = 1 ]; then
+      if why=$(vps-health "$L"); then
+        exec 8>/run/vps-switch.lock; flock 8
+        if [ "$(cat /run/vps-switch)" = waiting ] && systemctl is-active -q vps-undo; then echo keep > /run/vps-switch; else ok=0; why="undo timer fired before confirmation"; fi
+        flock -u 8
+      else
+        ok=0
+      fi
     fi
     if [ "$ok" = 1 ]; then
       systemctl stop vps-undo || true
@@ -198,6 +204,7 @@ let
 
   t3Maintain = sh "vps-t3-maintain" ''
     ${say}
+    exec 9> /run/vps-t3-update.lock; flock -n 9 || { echo "T3 update or maintenance already running"; exit 0; }
     if ! vps-t3-idle; then say "maintenance deferred: T3 active"; exit 0; fi
     days=${toString settings.maintenance.t3_retention_days}
     as(){ runuser -u agent -- env -i HOME=/home/agent USER=agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/bash -lc "$1"; }
@@ -222,7 +229,8 @@ let
     if as "timeout 14400 t3 doctor --fix"; then after=$(stat -c %s "$db" 2>/dev/null || echo 0); say "T3 maintenance done: reclaimed $(( before - after )) bytes from statev2.sqlite"
     else say "T3 maintenance failed: t3 doctor --fix did not complete"; fi
     as "systemctl --user start t3code.service" || true
-    if ! curl -fsS -m 10 http://127.0.0.1:3773/.well-known/t3/environment >/dev/null 2>&1; then say "T3 maintenance: T3 did not come back after t3 doctor --fix"; fi'';
+    ok=0; for _ in $(seq 20); do if curl -fsS -m 5 -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; then ok=1; break; fi; sleep 3; done
+    if [ "$ok" != 1 ]; then say "T3 did not come back after maintenance"; fi'';
 
   backup = sh "vps-backup" "systemctl start restic-backups-server; tail -n 1 /persist/vps/history";
 
@@ -255,28 +263,47 @@ let
       elif pg_dumpall > "$c/postgres.sql.tmp"; then mv "$c/postgres.sql.tmp" "$c/postgres.sql"
       else rm -f "$c/postgres.sql.tmp"; echo "copy-databases: failed PostgreSQL dump" >&2; fi
     fi
-    admin=""
+    admin=""; mariadb_up=0; mariadb_root=0
     if command -v mariadb-admin >/dev/null 2>&1; then admin=mariadb-admin
     elif command -v mysqladmin >/dev/null 2>&1; then admin=mysqladmin; fi
-    if [ -n "$admin" ] && "$admin" ping >/dev/null 2>&1; then
+    if [ -n "$admin" ]; then
+      if "$admin" -u root ping >/dev/null 2>&1; then mariadb_up=1; mariadb_root=1
+      elif "$admin" ping >/dev/null 2>&1; then mariadb_up=1; fi
+    fi
+    if [ "$mariadb_up" = 1 ]; then
       if ! command -v mariadb-dump >/dev/null 2>&1; then echo "copy-databases: MariaDB is running but mariadb-dump is missing" >&2
       elif ! have_space "$(data_need /home/agent/.local/state/mariadb)"; then echo "copy-databases: skipping MariaDB dump: low disk space" >&2
-      elif mariadb-dump --all-databases --single-transaction > "$c/mariadb.sql.tmp"; then mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"
-      else rm -f "$c/mariadb.sql.tmp"; echo "copy-databases: failed MariaDB dump" >&2; fi
+      else
+        dump_ok=1
+        if [ "$mariadb_root" = 1 ]; then mariadb-dump -u root --all-databases --single-transaction > "$c/mariadb.sql.tmp" || dump_ok=0
+        else mariadb-dump --all-databases --single-transaction > "$c/mariadb.sql.tmp" || dump_ok=0; fi
+        if [ "$dump_ok" = 1 ]; then mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"
+        else rm -f "$c/mariadb.sql.tmp"; echo "copy-databases: failed MariaDB dump" >&2; fi
+      fi
     fi
     if command -v redis-cli >/dev/null 2>&1 && [ "$(redis-cli ping 2>/dev/null || true)" = PONG ]; then
-      last=$(redis-cli LASTSAVE 2>/dev/null || true)
-      case $last in ""|*[!0-9]*) last=0 ;; esac
-      if ! redis-cli bgsave >/dev/null 2>&1; then echo "copy-databases: Redis BGSAVE failed" >&2
+      redis_dir=/home/agent/.local/state/redis; rdb=0
+      if [ -d "$redis_dir" ]; then
+        rdb=$(du -sb "$redis_dir" 2>/dev/null | awk '{print $1}' || true)
+        case $rdb in ""|*[!0-9]*) rdb=0 ;; esac
+      fi
+      redis_need=$(( 2 * rdb + 1073741824 )); redis_free=$(avail)
+      if [ -z "$redis_free" ] || [ "$redis_free" -lt "$redis_need" ]; then
+        echo "copy-databases: skipping Redis BGSAVE: low disk space (need $redis_need bytes, ''${redis_free:-0} free)" >&2
       else
-        saved=0
-        for _ in $(seq 30); do
-          now=$(redis-cli LASTSAVE 2>/dev/null || true)
-          case $now in ""|*[!0-9]*) now=$last ;; esac
-          if [ "$now" -gt "$last" ]; then saved=1; break; fi
-          sleep 1
-        done
-        if [ "$saved" != 1 ]; then echo "copy-databases: Redis BGSAVE did not finish within 30s" >&2; fi
+        last=$(redis-cli LASTSAVE 2>/dev/null || true)
+        case $last in ""|*[!0-9]*) last=0 ;; esac
+        if ! redis-cli bgsave >/dev/null 2>&1; then echo "copy-databases: Redis BGSAVE failed" >&2
+        else
+          saved=0
+          for _ in $(seq 30); do
+            now=$(redis-cli LASTSAVE 2>/dev/null || true)
+            case $now in ""|*[!0-9]*) now=$last ;; esac
+            if [ "$now" -gt "$last" ]; then saved=1; break; fi
+            sleep 1
+          done
+          if [ "$saved" != 1 ]; then echo "copy-databases: Redis BGSAVE did not finish within 30s" >&2; fi
+        fi
       fi
     fi'';
 

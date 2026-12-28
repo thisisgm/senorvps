@@ -54,12 +54,21 @@ install_nix() { # <ubuntu name> <attributes> <files to expect>
 
 # Creates missing directory components, recording only brand-new real directories.
 make_dirs() { # <file list or empty> <relative directory>
-  local list=$1 path=$2 part cur=''
+  local list=$1 path=$2 part cur='' target
   local -a parts
   IFS=/ read -r -a parts <<< "$path"
   for part in "${parts[@]}"; do
     [ -n "$part" ] || continue
     cur=${cur:+$cur/}$part
+    if [ -L "/$cur" ]; then
+      target=$(readlink "/$cur")
+      if [[ "$target" == /run/current-system/* || "$target" == /nix/store/* ]] && [ -d "$target" ]; then
+        rm -f -- "/$cur" || return 1
+        mkdir -p "/$cur" || return 1
+        cp -rs --no-preserve=mode "$target/." "/$cur/" || return 1
+        continue
+      fi
+    fi
     [ ! -d "/$cur" ] || continue
     if [ -e "/$cur" ] || [ -L "/$cur" ]; then return 1; fi
     mkdir -- "/$cur" || return 1
@@ -68,7 +77,7 @@ make_dirs() { # <file list or empty> <relative directory>
 }
 
 unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
-  local t pkg=${3:-} auto=0 d rel src dst list
+  local t pkg=${3:-} auto=0 d rel src dst list="" dest
   t=$(mktemp -d) || return 1
   if ! dpkg-deb -x "$1" "$t"; then chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
   [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
@@ -78,30 +87,35 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
   done
   if [ -n "$pkg" ]; then
     mkdir -p "$STATE/files"
-    list=$STATE/files/$pkg.list
-    : > "$list"
-  else
-    list=
+    list=$(mktemp "$STATE/files/$pkg.list.XXXXXX") || { rm -rf -- "${t:?}"; return 1; }
   fi
   while IFS= read -r -d '' src; do
     rel=${src#"$t"/}
-    case "/$rel" in */../* | */..) echo "E: refusing unsafe path in package: $rel" >&2; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1 ;; esac
+    case "/$rel" in */../* | */..) echo "E: refusing unsafe path in package: $rel" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1 ;; esac
     if [ -L "$src" ] || [ ! -d "$src" ]; then
-      case "$rel" in */*) make_dirs "$list" "${rel%/*}" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; } ;; esac
+      case "$rel" in */*) make_dirs "$list" "${rel%/*}" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; } ;; esac
       dst=/$rel
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         [ "$auto" = 0 ] || continue
-        if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
-        rm -f -- "$dst" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+        if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
+        rm -f -- "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
       fi
-      cp -a -- "$src" "$dst" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      cp -a -- "$src" "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
       [ -z "$list" ] || printf 'f %s\n' "$rel" >> "$list"
     else
-      make_dirs "$list" "$rel" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      make_dirs "$list" "$rel" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
     fi
   done < <((for d in usr opt srv; do [ ! -d "$t/$d" ] || find "$t/$d" -mindepth 1 -print0; done) | sort -z)
   chmod -R u+w "$t" 2>/dev/null || true
   rm -rf -- "${t:?}"
+  if [ -n "$pkg" ]; then
+    dest=$STATE/files/$pkg.list
+    if [ -e "$dest" ]; then
+      if ! cat -- "$dest" "$list" | awk '!seen[$0]++' > "$list.new"; then rm -f -- "$list" "$list.new"; return 1; fi
+      mv -f -- "$list.new" "$list" || { rm -f -- "$list" "$list.new"; return 1; }
+    fi
+    mv -f -- "$list" "$dest" || { rm -f -- "$list"; return 1; }
+  fi
 }
 
 # Downloads every Ubuntu file that the named packages lead to, many at once. install_deb checks and unpacks them.

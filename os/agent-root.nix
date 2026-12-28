@@ -92,7 +92,7 @@ let
         "$r/etc/apt"/{sources.list.d,keyrings,trusted.gpg.d,apt.conf.d} \
         "$r/etc/nginx"/{conf.d,sites-available,sites-enabled} \
         "$HOME/.config/systemd/user" "$HOME/.local/bin"
-      cd "$r/usr"
+      cd "$r/usr" || exit
       ln -sfn bin sbin
       ln -sfn . lib/x86_64-linux-gnu
       ln -sfn /home/agent/.local/bin local/bin
@@ -165,7 +165,14 @@ let
         case "$from" in
           /home/agent/.config/systemd/user)
             if [ -L "$from" ] || [ -L /home/agent/.config ] || [ -L /home/agent/.config/systemd ]; then
-              echo "agent-root-check: warning: bind source $from goes through a symlink; skipping" >&2
+              real=$(realpath -e "$from") || { echo "agent-root: refusing unreadable bind source $from" >&2; exit 1; }
+              [ -d "$real" ] || { echo "agent-root: refusing bind source $from: $real is not a directory" >&2; exit 1; }
+              case "$real" in
+                /home/agent/*) ;;
+                *) echo "agent-root: refusing bind source $from -> $real outside /home/agent" >&2; exit 1 ;;
+              esac
+              [ "$(stat -c %u "$real")" = 1000 ] || { echo "agent-root: refusing bind source $from -> $real: not owned by the agent" >&2; exit 1; }
+              echo "agent-root-check: warning: bind source $from goes through a symlink to $real; allowing" >&2
               return 0
             fi ;;
         esac
@@ -221,15 +228,14 @@ let
       import subprocess
 
       root = ${builtins.toJSON root}
-      allowed = (root, "/home/agent/.config/systemd/user")
+      dotfiles = "/home/agent/.config/systemd/user"
+      allowed = (root, dotfiles)
       binds = ${builtins.toJSON (map (b: { inherit (b) from to; }) etcBinds)}
 
 
-      def open_nofollow(path):
+      def open_canonical(path):
           if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
               raise SystemExit(f"agent: refusing bind source {path}")
-          if not any(path == base or path.startswith(base + "/") for base in allowed):
-              raise SystemExit(f"agent: refusing bind source outside the agent root: {path}")
           parts = [part for part in path.split("/") if part]
           fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
           try:
@@ -250,6 +256,32 @@ let
           except OSError as error:
               os.close(fd)
               raise SystemExit(f"agent: bind source {path} is missing or unsafe: {error}")
+
+
+      def open_nofollow(path):
+          if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
+              raise SystemExit(f"agent: refusing bind source {path}")
+          if path == dotfiles:
+              resolved = os.path.realpath(path)
+              if not resolved.startswith("/home/agent/"):
+                  raise SystemExit(f"agent: refusing bind source {path}: {resolved} is outside /home/agent")
+              try:
+                  info = os.stat(resolved)
+              except OSError as error:
+                  raise SystemExit(f"agent: bind source {path} is missing or unsafe: {error}")
+              if not stat.S_ISDIR(info.st_mode):
+                  raise SystemExit(f"agent: refusing bind source {path}: {resolved} is not a directory")
+              if info.st_uid != 1000:
+                  raise SystemExit(f"agent: refusing bind source {path}: {resolved} is not owned by the agent")
+              descriptor = open_canonical(resolved)
+              info = os.fstat(descriptor)
+              if not stat.S_ISDIR(info.st_mode) or info.st_uid != 1000:
+                  os.close(descriptor)
+                  raise SystemExit(f"agent: refusing bind source {path}: {resolved} is not a directory owned by the agent")
+              return descriptor
+          if not any(path == base or path.startswith(base + "/") for base in allowed):
+              raise SystemExit(f"agent: refusing bind source outside the agent root: {path}")
+          return open_canonical(path)
 
 
       for bind in binds:
@@ -294,6 +326,7 @@ in
     restartTriggers = [
       agentTools
       config.system.path
+      config.environment.etc.hosts.source
     ];
     serviceConfig = {
       Type = "oneshot";

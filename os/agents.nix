@@ -189,7 +189,7 @@ let
         f=$(awk '/linux-x64.tar.xz$/{print $2}' "$t/sums")
         if [ "$f" != "node-$have-linux-x64.tar.xz" ]; then
           curl -fsSL -o "$t/$f" "$b/$f"
-          (cd "$t"; grep " $f\$" sums | sha256sum -c --quiet -)
+          (cd "$t" || exit; grep " $f\$" sums | sha256sum -c --quiet -)
           mkdir -p "$t/new"
           tar -xJf "$t/$f" -C "$t/new" --strip-components=1
           [ ! -e "$n" ] || mv -T "$n" "$t/old"
@@ -293,7 +293,8 @@ let
       marker=$HOME/.t3/userdata/.senorvps-defaults-v1
       mkdir -p "$HOME/.t3/userdata"
       if [ ! -e "$marker" ]; then
-        if [ -e "$f" ] && ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+        [ -s "$f" ] || echo '{}' > "$f"
+        if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
           echo "agent-t3: warning: $f is not a JSON object; leaving it unchanged" >&2
         else
           tmp=$(mktemp -p "$HOME/.t3/userdata")
