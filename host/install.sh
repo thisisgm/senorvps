@@ -92,7 +92,7 @@ done
 
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
 [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
-if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" != 1 ] && [ ! -t 0 ]; then
+if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" != 1 ] && [ ! -f /nixos/vps/tailscale-joined ] && [ ! -t 0 ]; then
   join_required
 fi
 if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
@@ -233,14 +233,14 @@ need=@NEED_GB@   # pack.sh fills in the seven @...@ values
 [ ! -e /nix ] || [ -e /nix/unpacked ] || { echo "/nix exists already: stop, nothing changed"; exit 1; }
 if [ -n "$restore_repo" ]; then
   restore_script=$(dirname "$0")/restore.sh
-  if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ] || [ ! -x "$restore_script" ]; then
+  if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ]; then
     restore_tmp=$(mktemp)
     chmod 0700 "$restore_tmp"
     curl -fsS "$pub/restore.sh" -o "$restore_tmp" || { echo "download of restore.sh failed: stop, nothing changed" >&2; exit 1; }
-    if [ "$(sha256sum "$restore_tmp" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
-      echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
-    fi
     restore_script=$restore_tmp
+  fi
+  if [ "$(sha256sum "$restore_script" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
+    echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
   fi
 fi
 command -v zstd >/dev/null || { apt-get update -qq; apt-get install -y -qq zstd >/dev/null; }

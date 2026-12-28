@@ -6,7 +6,7 @@ case $c in muse|pi) missing;; esac
 pkg=$(grep -m1 -P "^\Q$c\E\t" "$COMMANDS" | cut -f2); [ -n "$pkg" ] || missing
 if [ "$(uname -m)" != x86_64 ]; then
   echo "first-use: $pkg is not available in arm64 apt tables yet; install native packages with nix/uv/npm/cargo or pass a local .deb" >&2
-  exit 1
+  exit 127
 fi
 apt-get install -qq "$pkg" >&2 || missing
 for d in /usr/bin "$HOME/.local/bin" "$HOME/.local/state/root/usr/bin"; do [ -x "$d/$c" ] && exec "$d/$c" "$@"; done; missing

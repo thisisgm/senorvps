@@ -6,12 +6,6 @@ STATE_DIR=${STATE_DIR:-/s}
 SRC_DIR=${SRC_DIR:-$STATE_DIR/src}
 PUB_DIR=$STATE_DIR/pub
 PUB_URL=${PUB_URL:-http://10.0.2.2:8099}
-ARCH=${ARCH:-$(uname -m)}
-case $ARCH in
-  x86_64|amd64) ARCH=x86_64 ;;
-  aarch64|arm64) ARCH=aarch64 ;;
-  *) echo "unsupported architecture: $ARCH: stop" >&2; exit 1 ;;
-esac
 v=${1:-1}
 if [ "$(id -u)" -eq 0 ]; then
   root_dir=/nix/var/nix/gcroots
@@ -24,6 +18,23 @@ gcroot() {
   readlink -f "$path"
 }
 sys=$(gcroot "rel$v")
+[ -r "$sys/system" ] || { echo "missing system architecture file: $sys/system: stop" >&2; exit 1; }
+sys_system=$(tr -d '[:space:]' < "$sys/system")
+case $sys_system in
+  x86_64-linux) sys_arch=x86_64 ;;
+  aarch64-linux) sys_arch=aarch64 ;;
+  *) echo "unsupported system architecture: $sys_system: stop" >&2; exit 1 ;;
+esac
+if [ -n "${ARCH:-}" ]; then
+  case $ARCH in
+    x86_64|amd64) ARCH=x86_64 ;;
+    aarch64|arm64) ARCH=aarch64 ;;
+    *) echo "unsupported architecture: $ARCH: stop" >&2; exit 1 ;;
+  esac
+  [ "$ARCH" = "$sys_arch" ] || { echo "ARCH ($ARCH) does not match system ($sys_arch): stop" >&2; exit 1; }
+else
+  ARCH=$sys_arch
+fi
 src=$(gcroot "src$v")
 closure=$(nix-store -qR "$sys" "$src")
 mapfile -t P <<< "$closure"
