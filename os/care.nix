@@ -142,8 +142,9 @@ let
 
   copyDatabases = sh "copy-databases" ''
     umask 077; cd; c=/home/agent/.local/state/db-copy; rm -rf /home/agent/.local/state/db-copy; mkdir -p "$c"; n=0
-    find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print | while read -r f; do
-      n=$((n+1)); if sqlite3 -readonly "$f" ".timeout 20000" ".backup $c/$n" 2>/dev/null; then echo "$n $f" >> "$c/index"; fi; done'';
+    while IFS= read -r -d "" f; do
+      case $f in *$'\n'*) continue ;; esac
+      n=$((n+1)); if sqlite3 -readonly "$f" ".timeout 20000" ".backup $c/$n" 2>/dev/null; then echo "$n $f" >> "$c/index"; fi; done < <(find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 || true)'';
 
   nightly = sh "vps-nightly" ''
     vps-t3-update || true; ok=0; vps-update || ok=$?
