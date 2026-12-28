@@ -101,7 +101,7 @@ let
   t3VersionCheck = ''
     t3_version() {
       curl -fsS -m 5 ${t3Proxy}/.well-known/t3/environment |
-        jq -er '.serverVersion | strings | select(test("^[^[:space:][:cntrl:]]+$"))'
+        jq -er '.serverVersion | strings | select(test("\\A[^[:space:][:cntrl:]]+\\z"))'
     }
   '';
   recordIncident = ''
@@ -641,10 +641,48 @@ let
     }
   '';
 
+  trialState = ''
+    live_trial_snapshot=/run/vps-trial-snapshot
+    trial_files=(/persist/vps/boot/trial /nix/var/nix/gcroots/vps-trial trying toml toml.new toml-confirmed broken-before /run/vps-live-trial reboot-pending)
+    snapshot_trial() {
+      local env file
+      env=$(grub-editenv "$GRUBDIR/grubenv" list)
+      trial_snapshot=$(mktemp -d /run/vps-trial.XXXXXX)
+      if grep -qx vps_try=1 <<< "$env"; then
+        echo 1 > "$trial_snapshot/vps_try"
+      else
+        echo 0 > "$trial_snapshot/vps_try"
+      fi
+      for file in "''${trial_files[@]}" "$GRUBDIR/custom.cfg"; do
+        if [ -e "$file" ] || [ -L "$file" ]; then cp -a -- "$file" "$trial_snapshot/"; fi
+      done
+    }
+    restore_trial() {
+      local file saved prior_try
+      prior_try=$(cat "$trial_snapshot/vps_try")
+      # Disarm the failed trial before restoring the previous boot entry.
+      grub-editenv "$GRUBDIR/grubenv" set vps_try=0
+      for file in "''${trial_files[@]}"; do
+        saved="$trial_snapshot/''${file##*/}"
+        rm -f -- "$file"
+        if [ -e "$saved" ] || [ -L "$saved" ]; then cp -aT -- "$saved" "$file"; fi
+      done
+      if [ -e "$trial_snapshot/custom.cfg" ] || [ -L "$trial_snapshot/custom.cfg" ]; then
+        cp -aT -- "$trial_snapshot/custom.cfg" "$GRUBDIR/custom.cfg.new"
+        mv -f -- "$GRUBDIR/custom.cfg.new" "$GRUBDIR/custom.cfg"
+      else
+        rm -f -- "$GRUBDIR/custom.cfg"
+      fi
+      grub-editenv "$GRUBDIR/grubenv" set "vps_try=$prior_try"
+      sync
+    }
+  '';
+
   rollback = sh "vps-rollback" ''
     ${say}
     ${recordIncident}
     ${rebootControl}
+    ${trialState}
     trap clear_reboot_flag EXIT
     old=$1; now=$2; v=$3; key=$4; why=$5; delay=''${6:-}
     cd /persist/vps/update || exit 1
@@ -658,16 +696,17 @@ let
     reverted=0
     if VPS_KEEP_BOOT=1 "$old/bin/switch-to-configuration" switch && [ "$(readlink -f /run/current-system)" = "$old" ]; then
       reverted=1
+      if [ -d "$live_trial_snapshot" ]; then
+        . /persist/vps/disk.env
+        trial_snapshot=$live_trial_snapshot
+        restore_trial
+        rm -rf -- "$live_trial_snapshot"
+      fi
     fi
     echo keep > /run/vps-switch
     # The watchdog exits on its own. The foreground disarms it before unlocking.
     if [ -z "$delay" ]; then systemctl stop vps-undo || true; fi
     if [ "$reverted" = 1 ]; then
-      if [ -e /run/vps-live-trial ] && [ -f broken-before.old ]; then
-        mv -f broken-before.old broken-before
-      else
-        rm -f broken-before broken-before.old
-      fi
       echo "$key" >> skipped
       record_incident update_rollback "version $v failed ($why); reverted to $now" "Bad release was skipped automatically; no action needed."
       say "version $v failed ($why): went back to $now"
@@ -685,6 +724,7 @@ let
     ${say}
     ${recordIncident}
     ${rebootControl}
+    ${trialState}
     C=${lib.escapeShellArg settings.updates.channel}
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
     ${waitForTrial}
@@ -756,41 +796,6 @@ let
       echo "$toml" > toml.new || return 1
       grub-editenv "$GRUBDIR/grubenv" set vps_try=1
     }
-    snapshot_trial() {
-      local env file
-      env=$(grub-editenv "$GRUBDIR/grubenv" list)
-      prior_try=0
-      if grep -qx vps_try=1 <<< "$env"; then prior_try=1; fi
-      trial_snapshot=$(mktemp -d /run/vps-trial.XXXXXX)
-      mkdir "$trial_snapshot/state"
-      for file in broken-before "$GRUBDIR/custom.cfg"; do
-        if [ -e "$file" ]; then cp -a -- "$file" "$trial_snapshot/"; fi
-      done
-      if [ "$prior_try" = 1 ] || [ -e trying ] || [ -e /run/vps-live-trial ]; then
-        for file in /persist/vps/boot/trial /nix/var/nix/gcroots/vps-trial trying toml.new /run/vps-live-trial; do
-          if [ -e "$file" ] || [ -L "$file" ]; then cp -a -- "$file" "$trial_snapshot/state/"; fi
-        done
-      fi
-    }
-    restore_trial() {
-      local file saved
-      # Disarm the failed trial before restoring the previous boot entry.
-      grub-editenv "$GRUBDIR/grubenv" set vps_try=0
-      for file in /persist/vps/boot/trial /nix/var/nix/gcroots/vps-trial trying toml.new /run/vps-live-trial broken-before; do
-        saved="$trial_snapshot/state/''${file##*/}"
-        if [ "$file" = broken-before ]; then saved="$trial_snapshot/broken-before"; fi
-        rm -f -- "$file"
-        if [ -e "$saved" ] || [ -L "$saved" ]; then cp -aT -- "$saved" "$file"; fi
-      done
-      if [ -e "$trial_snapshot/custom.cfg" ]; then
-        cp -a -- "$trial_snapshot/custom.cfg" "$GRUBDIR/custom.cfg.new"
-        mv -f -- "$GRUBDIR/custom.cfg.new" "$GRUBDIR/custom.cfg"
-      else
-        rm -f -- "$GRUBDIR/custom.cfg"
-      fi
-      grub-editenv "$GRUBDIR/grubenv" set "vps_try=$prior_try"
-      sync
-    }
     . /persist/vps/disk.env
     exec 7>/run/vps-t3-update.lock
     # Restart for another kernel, and for parts that Nix itself refuses to replace while running ("switch inhibitors")
@@ -830,11 +835,13 @@ let
       exit "$rc"
     fi
     flock -n 7 || { say "version $v: waiting for T3 maintenance to finish"; exit 0; }
-    rm -f broken-before.old
-    if [ -e /run/vps-live-trial ] && [ -f broken-before ]; then cp -a broken-before broken-before.old; fi
+    snapshot_trial
+    rm -rf -- "$live_trial_snapshot"
+    mv -T -- "$trial_snapshot" "$live_trial_snapshot"
+    trial_snapshot=""
     # No restart needed: switch while running. A separate timer goes back even if this program dies.
     L=''${VPS_LIMIT:-300}; echo waiting > /run/vps-switch
-    systemd-run -q --collect --unit=vps-undo ${lib.getExe rollback} "$old" "$now" "$v" "$key" "" "$((L+120))"
+    systemd-run -q --collect --unit=vps-undo ${lib.getExe rollback} "$old" "$now" "$v" "$key" "" "$((L+180))"
     baseline_health
     why="switch reported an error"
     ok=0
@@ -858,7 +865,7 @@ let
       echo "$toml" > toml; rm -f reboot-pending
       echo keep > /run/vps-switch
       systemctl stop vps-undo || true
-      rm -f broken-before.old
+      rm -rf -- "$live_trial_snapshot"
       say "updated $now to $v without restart"
     else
       vps-rollback "$old" "$now" "$v" "$key" "''${why:-switch reported an error}"
@@ -1169,8 +1176,10 @@ let
         rm -f "$c/$n" 3>&-; degraded "$label: SQLite copy failed"
       fi
     done < <(
-      if ! LC_ALL=C find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 2> "$c/scan.err" 3>&- &&
-        LC_ALL=C grep -qvE ': (Permission denied|No such file or directory)$' "$c/scan.err" 3>&-; then
+      rc=0
+      LC_ALL=C find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 2> "$c/scan.err" 3>&- || rc=$?
+      if [ "$rc" -ne 0 ] && ! { [ "$rc" -eq 1 ] && [ -s "$c/scan.err" ] &&
+        ! LC_ALL=C grep -qvE ': (Permission denied|No such file or directory)$' "$c/scan.err" 3>&-; }; then
         degraded "SQLite: database scan did not finish"
       fi
     )

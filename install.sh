@@ -1698,7 +1698,7 @@ main() {
     die "server.toml file not readable: $server_toml_file"
   fi
   if [ -n "$pub" ] && ! validate_channel "$pub"; then
-    die "--pub must be an http, https, or file URL: $pub"
+    die "--pub must be an http, https, or file URL"
   fi
   if [ -n "$pub" ] && [ -z "$channel" ]; then
     channel="${pub%/}/channel"

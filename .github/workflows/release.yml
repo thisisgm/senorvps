@@ -128,7 +128,10 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel }}
         run: |
-          [[ "$RELEASE_VERSION" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid release version" >&2; exit 1; }
+          if ! [[ "$RELEASE_VERSION" =~ ^[1-9][0-9]*$ ]] || ! [ "$RELEASE_VERSION" -gt 0 ] 2>/dev/null; then
+            echo "Invalid release version" >&2
+            exit 1
+          fi
           if [ -n "$CHANNEL_URL" ]; then
             channel="$STATE_DIR/pub/channel"
             mkdir -p "$channel/releases"
@@ -145,13 +148,39 @@ jobs:
                 *) echo "Could not fetch channel $path (HTTP $status)" >&2; exit 1 ;;
               esac
             }
-            if ! fetch_channel_file latest && ! fetch_channel_file release.json && [ "$BOOTSTRAP_CHANNEL" != true ]; then
+            found_pointer=false
+            fetch_channel_file latest && found_pointer=true
+            fetch_channel_file release.json && found_pointer=true
+            if [ "$found_pointer" = false ] && [ "$BOOTSTRAP_CHANNEL" != true ]; then
               echo "Channel pointers are missing. Enable bootstrap_channel for the first publish." >&2
               exit 1
             fi
             # Load the immutable pair so the publisher can enforce byte-for-byte consistency.
             fetch_channel_file "releases/$RELEASE_VERSION.json" || true
             fetch_channel_file "releases/$RELEASE_VERSION.json.minisig" || true
+            next_version=$((RELEASE_VERSION + 1))
+            if [ "$next_version" -gt "$RELEASE_VERSION" ]; then
+              fetch_channel_file "releases/$next_version.json" || true
+            fi
+            # An optional index can report releases beyond the next version.
+            if fetch_channel_file releases/index.json; then
+              if ! indexed_version=$(jq -er '
+                (if type == "object" and (has("versions") or has("latest")) then
+                   (if has("versions") then (.versions | arrays // error("invalid versions")) else [] end)
+                   + (if has("latest") then [.latest] else [] end)
+                 else arrays // error("invalid release index") end)
+                | map(tostring | if test("\\A[1-9][0-9]*\\z") then . else error("invalid indexed version") end)
+                | max_by([length, .]) // "0"
+              ' "$channel/releases/index.json"); then
+                echo "Could not read channel release index" >&2
+                exit 1
+              fi
+              if ! [ "$indexed_version" -le "$RELEASE_VERSION" ] 2>/dev/null; then
+                echo "Channel release index reports a version above $RELEASE_VERSION" >&2
+                exit 1
+              fi
+              rm -f -- "$channel/releases/index.json"
+            fi
           fi
           sh host/publish.sh "$RELEASE_VERSION"
       - name: Upload release artifacts
