@@ -1,4 +1,4 @@
-# Side by side with t3OS, 2026-12-27
+# Side by side with t3OS, 2026-12-28
 
 Same rented server (Hetzner CPX32, 4 shared CPUs, 8 GB), two containers. t3OS 0.0.8's own setup ran in an Ubuntu 26.04 container,
 because t3OS itself installs only on a PC. Its desktop, its updates and its boot were therefore not compared.
@@ -45,7 +45,40 @@ Median of three rounds in milliseconds, lower is better.
     t3OS 3167 and 3106 (median 3137).
   - One small file: usual 102 and 102 (median 102), tuned 97 and 96 (median 97), t3OS 73 and 71 (median 72).
   - Tuning recovers about 10 to 20%, narrowing the gap. t3OS stays about 7 to 12% faster on the whole project and about 25 ms faster
-    per call on a small file. The tuned GCC is not yet wired into `os/agents.nix`.
+    per call on a small file. Those rounds were before Release 26 wired `vps.release.tuned_gcc`; the Release 27 rerun is below.
 - The compiler itself is slower, not only its start: Ubuntu builds GCC with profile data, nixpkgs does not.
-- `gcc` starts through a script of Nix, about 8 ms per call. Bash loads its language tables, about 3 ms.
+- Before Release 27, `gcc` started through a script of Nix, about 8 ms per call, and Bash loaded its language tables, about 3 ms.
 - Before this test, a start of Bash took 10 ms here. Two causes were removed: a call of `id` in our Bash file, and OpenSSL in every small command.
+
+## Release 27 (Wave 3), 2026-12-28
+
+Measured on the same Hetzner CPX32 test server in the agent mount namespace, with Releases 22 to 28 live-proven.
+
+### C work
+
+| Work | This system | t3OS | |
+|---|---|---|---|
+| One small C file, `gcc -O2 a.c -o a` | 67 ms median, min 57 ms | 71 to 73 ms | faster |
+| Whole C project (Lua, 35 files) | 3343 ms median, min 3122 ms | 3106 to 3167 ms | same within cloud vCPU noise |
+
+- One small file: 5-run median 67 ms, min 57 ms; 30-run hyperfine mean 66.7 ms, min 53.9 ms. Down from usual Nix 102 ms and
+  Release 26 97 ms.
+- Whole C project (`make -j4 a MYCFLAGS=-DLUA_USE_POSIX`): 5 runs 3189, 3122, 3590, 3345, 3343 ms, median 3343 ms, min 3122 ms.
+  Down 17% from usual Nix 4041 ms, matching t3OS within cloud vCPU noise.
+
+### Agent shell and text tools
+
+30-run hyperfine `-N`, in milliseconds, lower is better.
+
+| Command | Mean | Min | Note |
+|---|---|---|---|
+| `bash -c true` | 4.2 | 3.0 | down from 6 ms, originally 10 ms |
+| `sed -n p /dev/null` | 2.5 | 1.8 | |
+| `grep -q x /dev/null` | 2.9 | 2.4 | |
+| `awk 'BEGIN{}' /dev/null` | 2.7 | 2.2 | |
+| `/usr/bin/python3 -c 0` | 23.4 | 18.0 | matching t3OS at 24 ms |
+| `/usr/bin/node -e 0` | 43.0 | 34.0 | faster than t3OS at 54 ms |
+
+- `strace` confirmed `gconv-modules.cache` is used with 0 opens of `gconv-modules-extra.conf`.
+- Python and Node run through the compiled `exec-shim`; Python's `sys.prefix` is `/home/agent/.local/share/python`.
+- Release 27 adds the compiled C `cc-front` and `exec-shim`, the `glibc` `gconv-modules.cache`, and batched `.deb` extraction.
