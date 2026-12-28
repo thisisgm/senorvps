@@ -22,6 +22,20 @@ unset RESTIC_PASSWORD
 t0=$(date +%s); mkdir -p /nixos/restore; touch /nixos/restore/.senorvps-restore; restic restore latest -q --target /nixos/restore
 for d in home var/cron var/lib/vps; do [ -d /nixos/restore/$d ] && mkdir -p /nixos/$d && cp -alf -T /nixos/restore/$d /nixos/$d; done   # hard links: no second copy on the disk
 cp /nixos/restore/persist/vps/server.toml /nixos/vps/server.toml
+# Keep the release verification key that belongs to the restored server
+src_key=/nixos/restore/persist/vps/release.pub
+dest_key=/nixos/vps/release.pub
+if [ -L "$src_key" ] || { [ -e "$src_key" ] && [ ! -f "$src_key" ]; }; then
+  echo "unsafe release key in restore: stop" >&2; exit 1
+fi
+if [ -f "$src_key" ] && [ -s "$src_key" ]; then
+  [ ! -L "$dest_key" ] || { echo "unsafe release key destination: stop" >&2; exit 1; }
+  mkdir -p /nixos/vps
+  tmp_key="$dest_key.restore.$$"
+  if ! cp -f -- "$src_key" "$tmp_key" || ! chmod 644 "$tmp_key" || ! mv -fT -- "$tmp_key" "$dest_key"; then
+    rm -f -- "$tmp_key"; echo "cannot restore release key: stop" >&2; exit 1
+  fi
+fi
 # Databases: use the consistent copies, not the files caught in the middle of writing
 db_failed=0
 c=/nixos/home/agent/.local/state/db-copy
@@ -60,6 +74,17 @@ mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf 
 if [ -f /nixos/restore/.senorvps-restore ]; then rm -rf /nixos/restore; fi
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"
+dump_note=0
+for name in postgres.sql mariadb.sql redis.rdb; do
+  p="/nixos/home/agent/.local/state/db-copy/$name"
+  if [ -f "$p" ] && [ ! -L "$p" ]; then
+    if [ "$dump_note" -eq 0 ]; then
+      echo "database dumps found; after first boot import them into their services:"
+      dump_note=1
+    fi
+    echo "  $p"
+  fi
+done
 if [ "$db_failed" -ne 0 ]; then
   echo "restore incomplete: one or more databases failed" >&2
   exit 1

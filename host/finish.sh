@@ -1,6 +1,9 @@
 #!/run/current-system/sw/bin/bash
 # Runs as root on the confirmed new system: delete the old one.
 set -euo pipefail
+if command -v vps-finish >/dev/null 2>&1; then
+  exec vps-finish --yes
+fi
 [ -e /etc/NIXOS ] && mountpoint -q /run/vps/disk || { echo "not the new system: stop"; exit 1; }
 # Confirmed in this run, or earlier: then the boot menu already starts the new system by itself, and this is no trial start
 if [ ! -e /run/vps-confirmed ]; then

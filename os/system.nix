@@ -268,6 +268,22 @@ in
   users.mutableUsers = false;
   environment.etc."NIXOS".text = "";
   environment.etc."vps/release".text = release.version;
+  environment.etc."profile.d/vps-notices.sh".text = ''
+    case $- in
+      *i*) ;;
+      *) return 0 ;;
+    esac
+    if [ "$(id -u)" -eq 1000 ]; then return 0; fi
+    case " $(id -Gn 2>/dev/null) " in
+      *" wheel "*) ;;
+      *) return 0 ;;
+    esac
+    if [ -s /run/vps-notices ]; then
+      printf '\n'
+      cat /run/vps-notices
+      printf '\n'
+    fi
+  '';
 
   # --- network ---
   networking.useNetworkd = true;

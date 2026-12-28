@@ -36,6 +36,9 @@ in
     updates.urgent_defer_hours =
       optional types.ints.positive 24
         "Maximum hours an urgent security reboot waits for active agents to go idle.";
+    updates.tailscale_expiry_warn_days =
+      optional types.ints.positive 14
+        "Days before Tailscale node key expiry to warn about in notices and status.";
     backup.at =
       optional types.singleLineStr "03:30"
         "When the daily backup runs, as a systemd calendar time.";

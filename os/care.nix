@@ -114,7 +114,280 @@ let
     if [ -e /persist/vps/update/toml.new ]; then mv /persist/vps/update/toml.new /persist/vps/update/toml; fi
     . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1; sync; touch /run/vps-confirmed
     mkdir -p /persist/vps/update; echo -n > /persist/vps/update/broken-before
-    say "version $(cat /etc/vps/release) confirmed"'';
+    say "version $(cat /etc/vps/release) confirmed"
+    if grep -q 'vps.trial=install' /proc/cmdline; then
+      echo "Next steps:"
+      if [ ! -e /persist/vps/tailscale-joined ]; then
+        echo "  - Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
+      fi
+      echo "  - Remove the old OS disk contents once confirmed: sudo vps-finish"
+      echo "  - After the first backup, save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+      echo "  - Check status and notices: sudo vps-status"
+    fi'';
+
+  checkNotices = sh "vps-check-notices" ''
+    ${say}
+    out=/run/vps-notices
+    tmp=/run/vps-notices.new.$$
+    trap 'rm -f -- "$tmp"' EXIT
+    mkdir -p /run /persist/vps
+    add() {
+      if [ -s "$tmp" ]; then printf '\n' >> "$tmp"; fi
+      printf '%s\n' "$1" >> "$tmp"
+    }
+    log_expiry_once() {
+      local msg=$1 today
+      today=$(date -u +%F)
+      if [ "$(cat /run/vps-expiry-logged 2>/dev/null || true)" != "$today" ]; then
+        printf '%s\n' "$today" > /run/vps-expiry-logged
+        say "$msg"
+      fi
+    }
+    if [ -e /persist/vps/tailscale-joined ]; then
+      status=$(timeout 10 tailscale status --json 2>/dev/null || true)
+      if [ -n "$status" ]; then
+        exp=$(printf '%s\n' "$status" | jq -r '.Self.KeyExpiry // empty' 2>/dev/null || true)
+        case $exp in
+          ""|null|0001-01-01*) ;;
+          *)
+            now=$(date -u +%s)
+            exp_epoch=$(date -u -d "$exp" +%s 2>/dev/null || true)
+            if [[ $exp_epoch =~ ^[0-9]+$ ]]; then
+              if [ "$exp_epoch" -le "$now" ]; then
+                add "WARNING: Tailscale node key expired on $exp. Run: sudo tailscale up"
+                log_expiry_once "Tailscale node key expired on $exp"
+              else
+                days_left=$(( (exp_epoch - now + 86399) / 86400 ))
+                if [ "$days_left" -le "${toString settings.updates.tailscale_expiry_warn_days}" ]; then
+                  add "WARNING: Tailscale node key expires in $days_left day(s) ($exp). Disable key expiry in Tailscale admin or run: sudo tailscale up"
+                  log_expiry_once "Tailscale node key expires in $days_left day(s) ($exp)"
+                fi
+              fi
+            fi
+            ;;
+        esac
+      fi
+    fi
+    if [ -s /persist/vps/secrets/backup-key ] && [ ! -e /persist/vps/secrets/backup-key-acked ]; then
+      add "ACTION: Save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+    fi
+    if [ -s "$tmp" ]; then
+      chmod 0644 "$tmp"
+      mv -f -- "$tmp" "$out"
+    else
+      rm -f -- "$out" "$tmp"
+    fi
+    trap - EXIT'';
+
+  join = sh "vps-join" ''
+    ${say}
+    usage() {
+      cat <<'U'
+Usage: sudo vps-join [--auth-key-file <path>] [--login-server <url>] [--hostname <name>] [--no-serve]
+U
+    }
+    [ "$(id -u)" -eq 0 ] || { echo "vps-join must run as root (use sudo vps-join)" >&2; exit 1; }
+    auth_key=
+    login_server=
+    hostname_name=${lib.escapeShellArg settings.name}
+    serve=1
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --auth-key-file)
+          [ $# -ge 2 ] || { echo "--auth-key-file needs a value" >&2; exit 1; }
+          auth_key=$2; shift 2 ;;
+        --auth-key-file=*) auth_key=''${1#*=}; shift ;;
+        --login-server)
+          [ $# -ge 2 ] || { echo "--login-server needs a value" >&2; exit 1; }
+          login_server=$2; shift 2 ;;
+        --login-server=*) login_server=''${1#*=}; shift ;;
+        --hostname)
+          [ $# -ge 2 ] || { echo "--hostname needs a value" >&2; exit 1; }
+          hostname_name=$2; shift 2 ;;
+        --hostname=*) hostname_name=''${1#*=}; shift ;;
+        --no-serve) serve=0; shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; usage >&2; exit 1 ;;
+      esac
+    done
+    [ -n "$hostname_name" ] || { echo "hostname is empty: stop" >&2; exit 1; }
+    if [ -n "$auth_key" ]; then
+      [ -r "$auth_key" ] || { echo "auth key file not readable: $auth_key" >&2; exit 1; }
+      [ -s "$auth_key" ] || { echo "auth key file is empty: $auth_key" >&2; exit 1; }
+    fi
+    systemctl start tailscaled.service
+    systemctl is-active -q tailscaled.service || { echo "tailscaled.service is not active: stop" >&2; exit 1; }
+    up_args=(up --hostname="$hostname_name")
+    if [ -n "$auth_key" ]; then up_args+=(--auth-key="file:$auth_key"); fi
+    if [ -n "$login_server" ]; then up_args+=(--login-server="$login_server"); fi
+    tailscale "''${up_args[@]}"
+    mkdir -p /persist/vps
+    touch /persist/vps/tailscale-joined
+    say "joined Tailscale"
+    if [ "$serve" = 1 ]; then
+      if ! timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:3773; then
+        echo "warning: Tailscale Serve over HTTPS is not enabled for this tailnet." >&2
+        echo "Enable HTTPS in the Tailscale admin console (https://login.tailscale.com/admin/dns), then run: sudo tailscale serve --bg --https=443 http://127.0.0.1:3773" >&2
+      fi
+      dns=$(timeout 10 tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
+      if [ -n "$dns" ]; then
+        echo "T3 Code is available at: https://$dns"
+      else
+        echo "warning: no Tailscale DNS name yet; enable MagicDNS in the Tailscale admin console (https://login.tailscale.com/admin/dns)" >&2
+      fi
+    fi
+    vps-check-notices || true'';
+
+  finish = sh "vps-finish" ''
+    ${say}
+    yes=0
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --yes|-y) yes=1; shift ;;
+        --help|-h) echo "Usage: sudo vps-finish [--yes]"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 1 ;;
+      esac
+    done
+    [ "$(id -u)" -eq 0 ] || { echo "vps-finish must run as root (use sudo vps-finish)" >&2; exit 1; }
+    if [ ! -e /etc/NIXOS ] || ! mountpoint -q /run/vps/disk; then echo "not the new system: stop" >&2; exit 1; fi
+    if [ ! -e /run/vps-confirmed ]; then
+      if ! grub-editenv /run/vps/disk/boot/grub/grubenv list 2>/dev/null | grep -qx vps_default=1; then echo "not confirmed: stop" >&2; exit 1; fi
+      if grep -q vps.trial /proc/cmdline; then echo "not confirmed: stop" >&2; exit 1; fi
+    fi
+    if [ ! -d /run/vps/disk/nixos/vps ] || [ ! -d /run/vps/disk/nix/store ]; then echo "unexpected disk layout: stop" >&2; exit 1; fi
+    if [ "$yes" -ne 1 ]; then
+      if [ -t 0 ]; then
+        printf "Type 'yes' to remove the old OS: "
+        IFS= read -r answer || answer=
+        [ "$answer" = yes ] || { echo "not removed: stop" >&2; exit 1; }
+      else
+        echo "vps-finish needs --yes when not interactive: stop" >&2; exit 1
+      fi
+    fi
+    before=$(df --output=used -BM /run/vps/disk | tail -n 1)
+    for d in /run/vps/disk/* /run/vps/disk/.[!.]*; do
+      case ''${d#/run/vps/disk/} in
+        nix|nixos|boot|lost+found) ;;
+        *) if [ -e "$d" ] || [ -L "$d" ]; then rm -rf --one-file-system "$d"; fi ;;
+      esac
+    done
+    grub_dir=/run/vps/disk/boot/grub
+    new_cfg=$grub_dir/grub.cfg.new
+    printf 'set timeout=3\nif [ -f ($root)/boot/grub/custom.cfg ]; then source ($root)/boot/grub/custom.cfg; elif [ -f ($root)/grub/custom.cfg ]; then source ($root)/grub/custom.cfg; else source $prefix/custom.cfg; fi\n' > "$new_cfg"
+    sed -i '1i if [ -s $prefix/grubenv ]; then load_env; fi\ninsmod part_gpt\ninsmod ext2' "$new_cfg"
+    mv -f -- "$new_cfg" "$grub_dir/grub.cfg"
+    sync
+    boot=/run/vps/disk/boot
+    if [ -d /run/vps/disk/nixos/vps ] && [ -s "$boot/grub/custom.cfg" ]; then
+      for f in "$boot"/vmlinuz* "$boot"/initrd.img* "$boot"/System.map-* "$boot"/config-* "$boot"/grub/grub.cfg.old; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        rm -f -- "$f"
+      done
+      sync
+    fi
+    after=$(df --output=used -BM /run/vps/disk | tail -n 1)
+    ls /run/vps/disk
+    say "old system removed: used $before before, $after now"'';
+
+  ackBackupKey = sh "vps-ack-backup-key" ''
+    ${say}
+    key=/persist/vps/secrets/backup-key
+    acked=/persist/vps/secrets/backup-key-acked
+    [ -s "$key" ] || { echo "$key is missing or empty: stop" >&2; exit 1; }
+    mkdir -p /persist/vps/secrets
+    tmp=$acked.new.$$
+    trap 'rm -f -- "$tmp"' EXIT
+    (umask 077; printf 'acknowledged %s\n' "$(date -Is)" > "$tmp")
+    chmod 600 "$tmp"
+    mv -f -- "$tmp" "$acked"
+    trap - EXIT
+    say "backup key acknowledged off-box"
+    vps-check-notices || true
+    echo "backup key acknowledged; you can remove the pending notice."'';
+
+  status = sh "vps-status" ''
+    if [ "$(id -u)" -eq 0 ]; then vps-check-notices || true; fi
+    echo "SenorVPS status"
+    echo "release: $(cat /etc/vps/release 2>/dev/null || echo unknown)"
+    echo "kernel: $(uname -r)"
+    up_s=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1 || true)
+    case $up_s in ""|*[!0-9]*) up_s=0 ;; esac
+    printf 'uptime: %dd %02dh %02dm %02ds\n' $(( up_s / 86400 )) $(( (up_s % 86400) / 3600 )) $(( (up_s % 3600) / 60 )) $(( up_s % 60 ))
+    trial=$(sed -n 's/.*vps.trial=\([a-z]*\).*/\1/p' /proc/cmdline || true)
+    confirmed=no
+    if [ -e /run/vps-confirmed ]; then
+      confirmed=yes
+    elif [ -r /persist/vps/disk.env ]; then
+      GRUBDIR=/run/vps/disk/boot/grub
+      . /persist/vps/disk.env
+      if grub-editenv "$GRUBDIR/grubenv" list 2>/dev/null | grep -qx vps_default=1 && ! grep -q vps.trial /proc/cmdline; then confirmed=yes; fi
+    fi
+    echo "boot: confirmed=$confirmed trial=''${trial:-none}"
+    echo "health: $(vps-health 5 2>&1 || true)"
+    if [ -e /persist/vps/tailscale-joined ]; then
+      ts_json=$(timeout 10 tailscale status --json 2>/dev/null || true)
+      if [ -n "$ts_json" ]; then
+        ts_state=$(printf '%s\n' "$ts_json" | jq -r '.BackendState // "unknown"' || echo unknown)
+        ts_ip=$(printf '%s\n' "$ts_json" | jq -r '.Self.TailscaleIPs[0] // empty' || true)
+        ts_dns=$(printf '%s\n' "$ts_json" | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
+        ts_exp=$(printf '%s\n' "$ts_json" | jq -r '.Self.KeyExpiry // empty' || true)
+        echo "tailscale: $ts_state''${ts_ip:+ ($ts_ip)}"
+        echo "tailscale key expiry: ''${ts_exp:-unknown}"
+        serve_json=$(timeout 10 tailscale serve status --json 2>/dev/null || true)
+        if [ -n "$serve_json" ] && printf '%s\n' "$serve_json" | jq -e '(.TCP["443"] != null) or ((.Web // {}) | length > 0)' >/dev/null 2>&1; then
+          if [ -n "$ts_dns" ]; then echo "T3 Code: https://$ts_dns"; else echo "T3 Code: Tailscale Serve on port 443"; fi
+        else
+          echo "T3 Code: not served (run: sudo vps-join)"
+        fi
+      else
+        echo "tailscale: status unavailable"
+      fi
+    else
+      echo "tailscale: not joined (run: sudo vps-join)"
+    fi
+    if [ -s /persist/vps/secrets/backup-key ]; then
+      if [ -e /persist/vps/secrets/backup-key-acked ]; then
+        echo "backup key: acknowledged off-box"
+      else
+        echo "backup key: NOT acknowledged; save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+      fi
+    else
+      echo "backup key: not created yet (first backup creates it)"
+    fi
+    if [ -e /persist/vps/update/reboot-pending ]; then
+      echo "pending reboot: $(cat /persist/vps/update/reboot-pending 2>/dev/null || true)"
+    fi
+    if [ -e /persist/vps/update/t3-pending ]; then
+      echo "pending T3 update: deferred since $(cat /persist/vps/update/t3-pending 2>/dev/null || true)"
+    fi
+    if [ ! -e /persist/vps/update/reboot-pending ] && [ ! -e /persist/vps/update/t3-pending ]; then
+      echo "pending updates: none"
+    fi
+    if [ -d /persist ]; then
+      echo "persist disk free: $(df -h --output=avail /persist 2>/dev/null | tail -n 1 | tr -d ' ' || echo unknown)"
+    fi
+    swap_out=$(swapon --show 2>/dev/null || true)
+    if [ -n "$swap_out" ]; then
+      echo "swap:"
+      printf '%s\n' "$swap_out" | sed 's/^/  /'
+    else
+      echo "swap: none"
+    fi
+    zswap_enabled=$(cat /sys/module/zswap/parameters/enabled 2>/dev/null || echo unknown)
+    zswap_max=$(cat /sys/module/zswap/parameters/max_pool_percent 2>/dev/null || echo unknown)
+    echo "zswap: enabled=$zswap_enabled max_pool_percent=$zswap_max"
+    if [ -s /run/vps-notices ]; then
+      echo "notices:"
+      sed 's/^/  /' /run/vps-notices
+    else
+      echo "notices: none"
+    fi
+    echo "recent history:"
+    if [ -f /persist/vps/history ]; then
+      tail -n 5 /persist/vps/history | sed 's/^/  /'
+    else
+      echo "  none"
+    fi'';
 
   update = sh "vps-update" ''
     ${say}
@@ -522,7 +795,7 @@ let
     fi'';
 
   nightly = sh "vps-nightly" ''
-    ok=0; vps-update || ok=$?
+    ok=0; vps-check-notices || true; vps-update || ok=$?
     [ ! -e /run/vps-rebooting ] || exit 0
     timeout 600 vps-t3-update || true
     # Packages that the agent installed follow the release too
@@ -586,6 +859,11 @@ let
     backup
     nightly
     drain
+    checkNotices
+    join
+    finish
+    ackBackupKey
+    status
   ];
 in
 {
@@ -666,6 +944,7 @@ in
           (umask 077; head -c 32 /dev/urandom | base64 > /persist/vps/secrets/backup-key)
           say "backup key created: save /persist/vps/secrets/backup-key (and backup.env if using remote storage) somewhere off this server"
         fi
+        vps-check-notices || true
         # A database copied while in use can be broken: take a consistent copy first
         # Runs as the agent: these files belong to the agent and must never be opened with root power
         runuser -u agent -- env -i HOME=/home/agent "${lib.getExe copyDatabases}"''
@@ -714,6 +993,21 @@ in
     };
   };
   # T3 answered once: from now on it is part of the health check
+  systemd.services.vps-notices = {
+    description = "Write pending operator notices for login screens";
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "multi-user.target"
+      "tailscaled.service"
+    ];
+    path = tools ++ path;
+    restartIfChanged = false;
+    stopIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = lib.getExe checkNotices;
+    };
+  };
   systemd.services.vps-t3-ready = {
     wantedBy = [ "multi-user.target" ];
     inherit path;
