@@ -420,7 +420,7 @@ jobs:
           done
           for path in release.json.minisig release.json latest; do
             aws s3 cp "$channel/$path" "$remote/$path" --endpoint-url "$R2_ENDPOINT" \
-              --only-show-errors --cache-control 'no-cache, max-age=60'
+              --only-show-errors --cache-control 'public, max-age=60, must-revalidate'
           done
       # The legacy command receives both caches and the staged manifests in STATE_DIR.
       # Sync cache objects and immutable manifests first, then mutable pointers with latest last.
