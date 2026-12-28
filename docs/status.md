@@ -9,7 +9,7 @@ T3's own updater and every usual tool simply work.
 Release 20: install, trial start, way back, updates with and without a restart, backup, restore into an empty folder, security 21 of 21,
 97 agent tasks, containers 21 of 21, real T3 chats, T3's updater for five providers. See `server-test.md`, `comparison.md`, `tools.md`.
 
-Releases 22 to 32 were then live-proven on the Hetzner CPX32 test server:
+Releases 22 to 35 were then live-proven on the Hetzner CPX32 test server:
 - Release 22: trial-booted and auto-confirmed in 26 s; boot menu generated from `boot.json`; tmpfiles directories created cleanly after a cold reboot;
   `direnv` and `nix-direnv` working; bad `server.toml` refused; backup failure report verified.
 - Release 23: live-switched without restart; `vps-backup` succeeded with SQLite `db-copy` snapshots; sandbox restore verified (settings, server
@@ -46,6 +46,12 @@ Releases 22 to 32 were then live-proven on the Hetzner CPX32 test server:
   without restart.
 - Release 32 (`9ddbdeb9`): trimmed the `agent-browser` handshake prompt from `skills get core` to a compact 1-line CLI summary, saving 3,100
   to 5,000 tokens per browser session; live-switched 31 to 32 without restart.
+- Releases 33 and 34: deliberate chaos rollback tests, `break=ssh` live rollback and `break=boot` real GRUB rollback, both auto-recovered
+  and recorded in `skipped`.
+- Release 35: `vps-*` self-contained empty-`PATH` wrappers, `.bun/install/cache` restic exclude, atomic `/persist/vps/incidents.jsonl` ring
+  buffer, and live kernel cgroup v2 `oom_kill`, failed user unit, and low-disk incident notifications over both legacy `2025-11-25` push and
+  handshake-less `2026-07-28` per-request `logLevel`; live-switched 32 -> 35 without restart and proven end-to-end with real kernel OOM and
+  failed-unit notifications.
 
 ## Performance and batteries
 Release 27 live benchmarks on the Hetzner CPX32 test server:
@@ -67,6 +73,8 @@ Release 31 and Release 32 full battery proof on the Hetzner CPX32 test server:
 - `vps-t3-maintain`, `restic-backups-server`, `vps-fleet-health`, and `tests/host/download.sh` 5 of 5 passed cleanly.
 - 3-agent head-to-head of SenorVPS Release 32 against t3OS 0.0.8: -60% shell calls, -46% estimated tokens, and 0 against 10 exploratory env
   probes (full table in `comparison.md`).
+- Release 35 chaos battery: 10 of 10 failure modes recovered as expected, including live `break=ssh` rollback, real `break=boot` GRUB fallback,
+  and kernel cgroup v2 OOM and failed-unit alerts to active `senormcp` sessions (table in `README.md`).
 
 ## Next, in this order
 Done: automated daily publisher pipeline, `senormcp` and universal on-disk skills across coding-agent harnesses, one-command installer polish,
@@ -76,5 +84,6 @@ Remaining optional items:
 2. Optional public release tag and channel publication on GM's word.
 
 ## Not better than t3OS yet
-Bash start (4.2 ms against 3 ms) and `npm ci` slightly. C compiling is faster on one small file but about 6 to 8% slower on the whole Lua
-project (see `comparison.md`).
+Bash start (3.8 ms against 3.1 ms), `gcc --version` (3.7 ms against 2.9 ms), `python start` (38.9 ms against 25.2 ms, venv wrapper), and
+`node, CPU work` (3044.1 ms against 2749.5 ms, 1.1x slower). C compiling is faster on one small isolated file (67 ms against 71-73 ms) but
+about 6 to 8% slower on the whole Lua project (3343 ms against 3106-3167 ms). See `comparison.md`.

@@ -9,10 +9,11 @@ Ordinary commands, each tried once as an agent would type it, without repairing 
 
 | | This system | t3OS |
 |---|---|---|
-| Worked at once | 77 of 78 | 56 of 78 |
+| Worked at once | 78 of 78 (Release 31 and 32 reruns; 77 of 78 first run) | 56 of 78 |
 | Real agent, 6 jobs, no hints | 6 of 6 | 6 of 6 |
 
-- Our one failure: first use of `cargo` while another task was halfway through installing Rust the official way. Ubuntu has the same gap.
+- Release 31 and Release 32 reruns scored 78 of 78 (0 failures).
+- The first run scored 77 of 78: first use of `cargo` while another task was halfway through installing Rust the official way. Ubuntu has the same gap.
 - One job of the real agent failed at first here, because OpenCode itself did not start when six started at once. It passed when repeated and in a later run of all six.
 - On t3OS most failures are programs that are not installed yet, or `apt` without `sudo`. An agent there can fix those itself, which costs extra steps.
 
@@ -82,6 +83,33 @@ Measured on the same Hetzner CPX32 test server in the agent mount namespace, wit
 - `strace` confirmed `gconv-modules.cache` is used with 0 opens of `gconv-modules-extra.conf`.
 - Python and Node run through the compiled `exec-shim`; Python's `sys.prefix` is `/home/agent/.local/share/python`.
 - Release 27 adds the compiled C `cc-front` and `exec-shim`, the `glibc` `gconv-modules.cache`, and batched `.deb` extraction.
+
+## Speed (Release 32 vs t3OS 0.0.8, 3-round interleaved)
+
+Same Hetzner CPX32 test server, 3-round interleaved medians in milliseconds, lower is better.
+
+| Work | Release 32 | t3OS 0.0.8 | |
+|---|---|---|---|
+| jq, 200,000 items | 333.4 | 860.3 | 2.6 times faster |
+| sort, 1m lines | 47.4 | 367.0 | 7.7 times faster |
+| diff, 1m lines | 14.6 | 484.1 | 33.2 times faster |
+| wc, 1m lines | 7.9 | 193.7 | 24.5 times faster |
+| fd, find files | 12.1 | 32.4 | 2.7 times faster |
+| rg, search code | 88.4 | 88.3 | same |
+| git status | 100.4 | 219.4 | 2.2 times faster |
+| node start | 58.2 | 55.8 | same |
+| python start | 38.9 | 25.2 | 1.5 times slower (venv wrapper) |
+| bash start | 3.8 | 3.1 | 1.2 times slower |
+| shell script, 160 commands | 316.7 | 647.9 | 2.0 times faster |
+| gcc --version | 3.7 | 2.9 | 1.3 times slower |
+| gcc, one file | 81.2 | 79.2 | same |
+| node, CPU work | 3044.1 | 2749.5 | 1.1 times slower |
+| python, CPU work | 4130.1 | 4466.3 | 1.08 times faster |
+| ffmpeg, 5 s video | 826.9 | 810.3 | same |
+| npm ci, warm cache | 1518.2 | 1543.6 | same |
+
+- Progress from the earlier pre-Wave-3 run: `bash` start 6 -> 3.8 ms, `gcc --version` 11 -> 3.7 ms, `gcc` one file 118 -> 81.2 ms, `diff` 30 -> 14.6 ms, `git status` 208 -> 100.4 ms, and `shell script` 359 -> 316.7 ms.
+- Isolated 5-run `gcc -O2` median for one small C file was 67 ms against 71 to 73 ms on t3OS.
 
 ## Agent token and tool-call efficiency (Release 32), 2026-12-28
 
