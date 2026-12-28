@@ -4,7 +4,20 @@
 set -euo pipefail
 deadline=$1 pub=http://10.0.2.2:8099; t0=$(date +%s); step(){ echo "[$(( $(date +%s) - t0 ))s] $*"; }
 [ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
-need=@NEED_GB@   # pack.sh fills in the three @...@ values
+# GRUB save_env fails on layered block devices, which can cause rollback boot loops.
+disk_ok(){
+  local path=$1 src types t
+  if [ "$path" = / ]; then src=$(findmnt -no SOURCE /); else src=$(findmnt -no SOURCE --target "$path"); fi
+  [ -n "$src" ] || { echo "cannot find disk for $path: stop, nothing changed"; exit 1; }
+  types=$(lsblk -no TYPE -s "$src") || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
+  [ -n "$types" ] || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
+  while read -r t; do
+    [ -n "$t" ] || continue
+    case $t in part|disk) ;; *) echo "$path is on $t ($src): GRUB needs plain partitions, not LVM, RAID or dm-crypt: stop, nothing changed"; exit 1 ;; esac
+  done <<< "$types"
+}
+disk_ok /; disk_ok /boot/grub
+need=@NEED_GB@   # pack.sh fills in the four @...@ values
 [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge $need ] || { echo "needs $need GB free: stop, nothing changed"; exit 1; }
 [ ! -e /nix ] || [ -e /nix/unpacked ] || { echo "/nix exists already: stop, nothing changed"; exit 1; }
 command -v zstd >/dev/null || { apt-get update -qq; apt-get install -y -qq zstd >/dev/null; }
@@ -20,7 +33,13 @@ sys=$(cat /nix/first-system); step "unpacked $(basename "$sys")"
 mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots; ln -sfn "$sys" /nix/var/nix/profiles/system-1-link; ln -sfn system-1-link /nix/var/nix/profiles/system
 ln -sfn /nix/var/nix/profiles /nix/var/nix/gcroots/profiles
 mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn /nixos /persist
-curl -fsS $pub/server.toml -o /nixos/vps/server.toml; echo '@RELEASE_KEY@' > /nixos/vps/release.pub
+toml=/nixos/vps/server.toml.new
+curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop, nothing changed"; exit 1; }
+if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
+  rm -f -- "$toml"; echo "server.toml checksum mismatch: stop, nothing changed"; exit 1
+fi
+mv -f -- "$toml" /nixos/vps/server.toml
+echo '@RELEASE_KEY@' > /nixos/vps/release.pub
 sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
 tr -d '\n' < /etc/machine-id > /nixos/etc/machine-id; echo >> /nixos/etc/machine-id
 install -m 600 /etc/ssh/ssh_host_ed25519_key /nixos/var/lib/vps/ssh/host_ed25519; install -m 644 /etc/ssh/ssh_host_ed25519_key.pub /nixos/var/lib/vps/ssh/host_ed25519.pub
@@ -28,14 +47,20 @@ step "copy network settings"
 python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
-r=ip("-4","route","show","default")[0]; l=ip("addr","show","dev",r["dev"])[0]
-print(f"[Match]\nPermanentMACAddress={l['address']}\n\n[Network]\nDHCP=no\nIPv6AcceptRA=no")
+r4=ip("-4","route","show","default"); r4=r4[0] if r4 else None
+r6=ip("-6","route","show","default"); r6=r6[0] if r6 else None
+r=r4 or r6
+if not r: raise SystemExit("no default route found: stop, nothing changed")
+l=ip("addr","show","dev",r["dev"])[0]
+ra=bool(r6 and r6.get("protocol")=="ra")
+print(f"[Match]\nPermanentMACAddress={l['address']}\n\n[Network]\nDHCP=no\nIPv6AcceptRA={'yes' if ra else 'no'}")
 for a in l["addr_info"]:
     if a["scope"]=="global": print(f"Address={a['local']}/{a['prefixlen']}")
 f="/run/systemd/resolve/resolv.conf"; f=f if os.path.exists(f) else "/etc/resolv.conf"
 for d in open(f):
     if d.startswith("nameserver"): print("DNS="+d.split()[1])
-print(f"\n[Route]\nGateway={r['gateway']}\nGatewayOnLink=yes")
+if not ra and r6 and r6.get("gateway"): print(f"\n[Route]\nGateway={r6['gateway']}\nGatewayOnLink=yes")
+if r4 and r4.get("gateway"): print(f"\n[Route]\nGateway={r4['gateway']}\nGatewayOnLink=yes")
 P
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
 sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2"; }
