@@ -1,15 +1,16 @@
 # Status, 2026-12-28
 
-## What it must be
-One command turns a rented Ubuntu or Debian server into a declared Nix system that runs T3 Code: secured, reachable over Tailscale, updated and
-backed up every day, and able to go back by itself. An agent on it notices none of that. It sees an ordinary Linux machine where `apt`, `sudo`,
-T3's own updater and every usual tool simply work.
+## What SeñorVPS does
+
+One command turns a supported Ubuntu or Debian VPS into a NixOS host for T3 Code. SSH and T3 Code's HTTPS service run over Tailscale. The host handles memory and disk maintenance, with signed updates and encrypted backups when configured. Agents use familiar Linux tools inside their own filesystem.
 
 ## Proven on a rented server
-Release 20: install, trial start, way back, updates with and without a restart, backup, restore into an empty folder, security 21 of 21,
-97 agent tasks, containers 21 of 21, real T3 chats, T3's updater for five providers. See `server-test.md`, `comparison.md`, `tools.md`.
 
-Releases 22 to 35 were then live-proven on the Hetzner CPX32 test server:
+Release 20: install, trial start, way back, updates with and without a restart, backup, restore into an empty folder, security 21 of 21,
+97 agent tasks, containers 21 of 21, real T3 chats, T3's updater for five tools. See the [server tests](server-test.md), [comparison](comparison.md), and [tool choices](tools.md).
+
+Releases 22 to 36 were tested on the same Hetzner CPX32.
+
 - Release 22: trial-booted and auto-confirmed in 26 s; boot menu generated from `boot.json`; tmpfiles directories created cleanly after a cold reboot;
   `direnv` and `nix-direnv` working; bad `server.toml` refused; backup failure report verified.
 - Release 23: live-switched without restart; `vps-backup` succeeded with SQLite `db-copy` snapshots; sandbox restore verified (settings, server
@@ -24,7 +25,7 @@ Releases 22 to 35 were then live-proven on the Hetzner CPX32 test server:
   `vps-swap`, 64 KiB mTHP `[always]` with 2 MiB `madvise`, byte-capped dirty writeback (`64M`/`256M`), `vm.page-cluster=0`,
   `vm.vfs_cache_pressure=50`, `tcp_wmem` 16 MiB and Linux 7.4 `tcp_rmem` 32 MiB, `rp_filter=2` with kernel security sysctls, `fstrim` on
   `/persist`, `noatime` normalization in `vps-boot` and `install.sh`, hierarchical `MemoryLow=512M` with `systemd-oomd`,
-  Antigravity/Codex/Claude/T3 storage retention and disk watermark guard, Codex `allow_login_shell=false`, Git `checkout.workers=0`, Podman
+  agent and T3 storage retention and disk watermark guard, Codex `allow_login_shell=false`, Git `checkout.workers=0`, Podman
   `metacopy=on`, compiled C `cc-front` and `exec-shim`, `glibc` `gconv-modules.cache` for agent `bash`/`sed`/`grep`/`awk`, and batched `.deb`
   extraction.
 - Release 28: live-switched from Release 27 without restart, `user@1000` PID unchanged (`760 -> 760`), `vps-health` healthy, 0 failed units.
@@ -52,8 +53,16 @@ Releases 22 to 35 were then live-proven on the Hetzner CPX32 test server:
   buffer, and live kernel cgroup v2 `oom_kill`, failed user unit, and low-disk incident notifications over both legacy `2025-11-25` push and
   handshake-less `2026-07-28` per-request `logLevel`; live-switched 32 -> 35 without restart and proven end-to-end with real kernel OOM and
   failed-unit notifications.
+- Release 36: an [interactive one-line installer](install.md), optional update channel and backup configuration on day one, [secretspec 0.22.0](secrets.md), and static musl builds of `cc-front` and `exec-shim`. The live 35 to 36 switch preserved the T3 user service PID and finished healthy with zero failed units. The live checks verified the static binaries and ran the secrets workflow end to end.
 
-## Performance and batteries
+## Performance and test results
+
+Release 36 vs t3OS 0.0.8, median milliseconds over three interleaved rounds:
+
+- Text and file tools were faster: `diff` 15.4 vs 470.2 (30.5x), `wc` 7.9 vs 194.1 (24.6x), `sort` 45.2 vs 351.0 (7.8x), `jq` 324.6 vs 832.1 (2.6x), and `fd` 13.0 vs 33.1 (2.5x).
+- `git status` took 94.2 vs 223.3 ms, a 160-command shell script took 329.6 vs 678.2 ms, and Node startup took 44.8 vs 62.1 ms.
+- Static shims brought `gcc --version` down from 3.7 to 2.9 ms (t3OS 2.7) and Python startup from 38.9 to 26.0 ms (t3OS 25.9). See the [full Release 36 table](comparison.md#release-36-vs-t3os-008-3-round-interleaved-medians).
+
 Release 27 live benchmarks on the Hetzner CPX32 test server:
 - One small C file: 67 ms median, min 57 ms (30-run mean 66.7 ms, min 53.9 ms), faster than t3OS (71 to 73 ms).
 - Whole C project (Lua, 35 files): 3343 ms median, min 3122 ms, down 17% from usual Nix 4041 ms, about 6 to 8% slower than t3OS (3106 to 3167 ms), with fastest runs at 3122 ms.
@@ -72,18 +81,15 @@ Release 31 and Release 32 full battery proof on the Hetzner CPX32 test server:
   `desktop`, and `t3-code`.
 - `vps-t3-maintain`, `restic-backups-server`, `vps-fleet-health`, and `tests/host/download.sh` 5 of 5 passed cleanly.
 - 3-agent head-to-head of SenorVPS Release 32 against t3OS 0.0.8: -60% shell calls, -46% estimated tokens, and 0 against 10 exploratory env
-  probes (full table in `comparison.md`).
+  probes. See the [agent benchmark](comparison.md#agent-token-and-tool-call-efficiency-release-32-2026-12-28).
 - Release 35 chaos battery: 10 of 10 failure modes recovered as expected, including live `break=ssh` rollback, real `break=boot` GRUB fallback,
-  and kernel cgroup v2 OOM and failed-unit alerts to active `senormcp` sessions (table in `README.md`).
+  and kernel cgroup v2 OOM and failed-unit alerts to active `senormcp` sessions. See the [chaos tests](chaos.md).
 
-## Next, in this order
-Done: automated daily publisher pipeline, `senormcp` and universal on-disk skills across coding-agent harnesses, one-command installer polish,
-and the full-restore path plus ARM64 support (Releases 29 to 32, see `server-test.md` and `comparison.md`).
-Remaining optional items:
-1. Live fresh-hardware ARM64 boot and install test when an ARM64 test box is provisioned.
-2. Optional public release tag and channel publication on GM's word.
+## Still to do
+
+- Run a fresh install and boot on live ARM64 hardware. The flake and installer support ARM64.
+- Publish a release tag and public update channel when ready.
 
 ## Not better than t3OS yet
-Bash start (3.8 ms against 3.1 ms), `gcc --version` (3.7 ms against 2.9 ms), `python start` (38.9 ms against 25.2 ms, venv wrapper), and
-`node, CPU work` (3044.1 ms against 2749.5 ms, 1.1x slower). C compiling is faster on one small isolated file (67 ms against 71-73 ms) but
-about 6 to 8% slower on the whole Lua project (3343 ms against 3106-3167 ms). See `comparison.md`.
+
+In Release 36, Bash startup took 4.3 vs 3.4 ms, warm `npm ci` took 1609 vs 1451 ms, and Node CPU work took 3039 vs 2668 ms (Node 24 vs 26). In the earlier tuned GCC test, the whole Lua C project took 3343 ms against 3106 to 3167 ms on t3OS, about 6 to 8% slower. See the [comparison](comparison.md).

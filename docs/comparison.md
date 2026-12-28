@@ -1,8 +1,32 @@
-# Side by side with t3OS, 2026-12-28
+# SeñorVPS vs t3OS
 
-Same rented server (Hetzner CPX32, 4 shared CPUs, 8 GB), two containers. t3OS 0.0.8's own setup ran in an Ubuntu 26.04 container,
-because t3OS itself installs only on a PC. Its desktop, its updates and its boot were therefore not compared.
-Scripts: `tests/compare/`, results: `tests/results/compare/`.
+Both ran on the same rented Hetzner CPX32 with 4 shared vCPUs and 8 GB RAM. Release 36 ran on the host. t3OS 0.0.8 used its own setup inside an Ubuntu 26.04 container, so the comparison covers command-line workloads. The first-try tasks, agent efficiency, and whole-project build below are separate tests from earlier releases. See the [benchmark scripts](../tests/compare) and [earlier result files](../tests/results/compare).
+
+## Release 36 vs t3OS 0.0.8 (3-round interleaved medians)
+
+The table shows the median in milliseconds from three interleaved rounds on the same server. Lower is better.
+
+| Work | SeñorVPS R36 (ms) | t3OS 0.0.8 (ms) | Result |
+| --- | ---: | ---: | --- |
+| `diff`, 1m lines | 15.4 | 470.2 | 30.5x faster |
+| `wc`, 1m lines | 7.9 | 194.1 | 24.6x faster |
+| `sort`, 1m lines | 45.2 | 351.0 | 7.8x faster |
+| `jq`, 200,000 items | 324.6 | 832.1 | 2.6x faster |
+| `fd`, find files | 13.0 | 33.1 | 2.5x faster |
+| `git status` | 94.2 | 223.3 | 2.4x faster |
+| Shell script, 160 commands | 329.6 | 678.2 | 2.1x faster |
+| Node startup | 44.8 | 62.1 | 1.39x faster |
+| Python startup | 26.0 | 25.9 | Same |
+| `gcc --version` | 2.9 | 2.7 | Same |
+| GCC, one C file | 84.6 | 83.7 | Same |
+| `rg`, search code | 85.2 | 85.0 | Same |
+| Python CPU work | 4503.0 | 4392.1 | Same |
+| `ffmpeg`, 5 s video | 871.5 | 834.3 | Same |
+| `npm ci`, warm cache | 1608.6 | 1450.8 | 1.11x slower |
+| Node CPU work | 3038.6 | 2667.9 | 1.14x slower (Node 24 vs 26) |
+| Bash startup | 4.3 | 3.4 | 1.26x slower, down from 10 ms |
+
+Release 36 builds `cc-front` and `exec-shim` as static musl binaries. Compared with Release 32, `gcc --version` dropped from 3.7 to 2.9 ms and Python startup from 38.9 to 26.0 ms, effectively closing both gaps. Node startup improved to 44.8 ms. The Node CPU test used different major versions, so it measures the systems as shipped. The whole Lua build below is from the earlier tuned GCC test.
 
 ## Tasks
 Ordinary commands, each tried once as an agent would type it, without repairing anything.
@@ -17,8 +41,9 @@ Ordinary commands, each tried once as an agent would type it, without repairing 
 - One job of the real agent failed at first here, because OpenCode itself did not start when six started at once. It passed when repeated and in a later run of all six.
 - On t3OS most failures are programs that are not installed yet, or `apt` without `sudo`. An agent there can fix those itself, which costs extra steps.
 
-## Speed
-Median of three rounds in milliseconds, lower is better.
+## Earlier speed baseline
+
+Median of three rounds in milliseconds, lower is better. Both environments ran in containers for this baseline.
 
 | Work | This system | t3OS | |
 |---|---|---|---|
@@ -113,19 +138,19 @@ Same Hetzner CPX32 test server, 3-round interleaved medians in milliseconds, low
 
 ## Agent token and tool-call efficiency (Release 32), 2026-12-28
 
-Three independent coding-agent harnesses ran the same 5-task VPS suite against live SenorVPS Release 32 versus the t3OS 0.0.8 container on the
-same Hetzner CPX32 test server. SenorVPS received the `senormcp` handshake `instructions` and `/usr/bin/senormcp`. The suite covered a 20-file
+Three independent coding-agent harnesses ran the same 5-task VPS suite against live SeñorVPS Release 32 versus the t3OS 0.0.8 container on the
+same Hetzner CPX32 test server. SeñorVPS received the `senormcp` handshake `instructions` and `/usr/bin/senormcp`. The suite covered a 20-file
 code replacement, an 80 px image thumbnail with YAML-to-JSON extraction, a local HTTP headless browser title and PNG screenshot, a persistent
 `systemd-run --user` background job lifecycle, and a live CPU, RAM, disk and drain readiness check.
 
-| Harness | Shell calls (SenorVPS vs t3OS) | Env probes | Est. tokens (I/O + reasoning + reply) | Wall time |
+| Harness | Shell calls (SeñorVPS vs t3OS) | Env probes | Est. tokens (I/O + reasoning + reply) | Wall time |
 |---|---|---|---|---|
 | Agent 1 | 2 vs 3 (-33%) | 0 vs 3 | 3,144 vs 4,331 (-27%) | 41.4 s vs 43.0 s |
 | Agent 2 | 2 vs 10 (-80%) | 0 vs 4 | 2,248 vs 6,419 (-65%) | 114.1 s vs 136.1 s |
 | Agent 3 | 4 vs 7 (-43%) | 0 vs 3 | 3,966 vs 6,442 (-38%) | 56.4 s vs 107.0 s |
 | Total | 8 vs 20 (-60%) | 0 vs 10 | 9,358 vs 17,192 (-46%) | 211.9 s vs 286.1 s |
 
-- All 3 agents passed 5 of 5 tasks on both systems. On SenorVPS every agent used 0 exploratory probes (`which`, `command -v`, `compgen`, reading
+- All 3 agents passed 5 of 5 tasks on both systems. On SeñorVPS every agent used 0 exploratory probes (`which`, `command -v`, `compgen`, reading
   `/etc/t3os/AGENTS.md`) against 10 probes on t3OS, and read live drain and readiness state cleanly from `senormcp`. `t3os doctor` crashed with
   `FileNotFoundError` inside the t3OS container.
 - Even including the roughly 300-token one-time `senormcp` handshake string, net token reduction is about 40% across all 3 agents.
