@@ -50,7 +50,15 @@
           ./os/care.nix
         ];
         nixpkgs.overlays = [ self.overlays.default ];
-        environment.etc."vps/source".source = self;
+        environment.etc."vps/source".source = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./flake.nix
+            ./flake.lock
+            ./server.toml
+            ./os
+          ];
+        };
         system.extraDependencies = [
           nixpkgs.outPath
           preservation.outPath

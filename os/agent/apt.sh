@@ -8,7 +8,7 @@ MIRROR=https://archive.ubuntu.com/ubuntu
 mkdir -p "$STATE/pkgs" "$STATE/roots"
 self=$(basename "$0")
 # Over SSH /usr is the server's own. T3's service manager is where the agent's /usr is.
-[ -w /usr/bin ] || exec systemd-run --user --quiet --collect --wait --pipe -- "/usr/bin/$self" "$@"
+[ -w /usr/bin ] || exec systemd-run --user --same-dir --quiet --collect --wait --pipe -- "/usr/bin/$self" "$@"
 
 row() { grep -m1 -P "^\Q$1\E\t" "$TABLE"; }
 say() { [ "${QUIET:-0}" -ge 1 ] || echo "$*"; }

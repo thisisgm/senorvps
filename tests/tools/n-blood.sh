@@ -16,7 +16,7 @@ for n, a in (('small', ['.a', '/tmp/s.json']), ('big', ['-c', '.[].v.x', '/tmp/b
     for _ in range(15): A.append(ms([u] + a)); B.append(ms(['/w/bin/bjq'] + a))
     print('jq', n, 'usual %.1f ms, ours %.1f ms' % (st.median(A), st.median(B)))
 P
-nix shell --inputs-from path:/t/os nixpkgs#jq nixpkgs#fd nixpkgs#coreutils nixpkgs#diffutils nixpkgs#python3 nixpkgs#gawk nixpkgs#gnused nixpkgs#findutils --command bash -c '
+nix shell --inputs-from path:/t nixpkgs#jq nixpkgs#fd nixpkgs#coreutils nixpkgs#diffutils nixpkgs#python3 nixpkgs#gawk nixpkgs#gnused nixpkgs#findutils --command bash -c '
 export LOCALE_ARCHIVE= ; sort --version | head -1; python3 /w/gen.py 2>/dev/null; cd /w/src
 timeout 60 bash /w/compare.sh > /w/same.txt 2>&1; grep -E "^(DIFFERENT|fallback) (jq|fd|sort|diff|wc) " /w/same.txt | cut -c1-140 | head -30; tail -14 /w/same.txt | grep -E "^(jq|fd|sort|diff|wc) "
 echo "== silent"; bash /w/t-silent.sh 2>&1 | grep -v "null byte"; python3 /w/t.py

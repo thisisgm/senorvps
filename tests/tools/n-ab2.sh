@@ -1,6 +1,6 @@
 #!/bin/bash
 export HOME=/root; A=$(nix build --impure --no-link --print-out-paths -f /t/parts.nix agent-browser 2>/dev/null)/bin/agent-browser
-C=$(nix build --inputs-from path:/t/os --no-link --print-out-paths nixpkgs#chromium 2>/dev/null | head -1)/bin/chromium
+C=$(nix build --inputs-from path:/t --no-link --print-out-paths nixpkgs#chromium 2>/dev/null | head -1)/bin/chromium
 export A C AGENT_BROWSER_EXECUTABLE_PATH=$C AGENT_BROWSER_IDLE_TIMEOUT_MS=15000 AGENT_BROWSER_ARGS="--no-sandbox,--disable-dev-shm-usage"
 cat > /tmp/go2.sh <<'X'
 ls /t/w/web; (cd /t/w/web && exec python3 -m http.server 8088 --bind 127.0.0.1 >/dev/null 2>&1) & sleep 1
@@ -11,4 +11,4 @@ AGENT_BROWSER_SESSION=agent-1 $A screenshot /tmp/a.png | tail -1; ls -la /tmp/a.
 n(){ ps ax -o stat=,args= | grep -v '^Z' | grep -c '[c]hromium.*--type=renderer'; }; echo "page processes now: $(n)"; sleep 20; echo "after idle limit: $(n)"
 kill %1
 X
-nix shell --inputs-from path:/t/os nixpkgs#python3 nixpkgs#procps nixpkgs#gnused nixpkgs#gnugrep --command bash /tmp/go2.sh
+nix shell --inputs-from path:/t nixpkgs#python3 nixpkgs#procps nixpkgs#gnused nixpkgs#gnugrep --command bash /tmp/go2.sh

@@ -3,7 +3,8 @@
 { pkgs, ... }: {
   networking.firewall.allowedTCPPorts = [ 22 ];
   systemd.services.bench-releases = {
-    wantedBy = [ "multi-user.target" ]; restartIfChanged = false;
+    wantedBy = [ "multi-user.target" ];
+    restartIfChanged = false;
     unitConfig.RequiresMountsFor = "/persist";
     serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8099 --bind 127.0.0.1 --directory /persist/bench/pub";
   };

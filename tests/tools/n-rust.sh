@@ -23,4 +23,4 @@ open(m, 'w').write(s.replace(a, a + '\n    if std::env::var("KTEST").is_ok() { p
 print('changed copy says:', v('/b/ty'), '| first copy says:', v('/b/t1'))
 open(m, 'w').write(s); b('/b/w2', 1, '/b/ty'); print('changed back says:', v('/b/ty'))
 P
-nix shell --inputs-from path:/t/os nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#python3 --command python3 t.py $K
+nix shell --inputs-from path:/t nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#python3 --command python3 t.py $K
