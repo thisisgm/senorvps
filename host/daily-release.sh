@@ -4,8 +4,6 @@ set -euo pipefail
 
 STATE_DIR=${STATE_DIR:-/s}
 SRC_DIR=${SRC_DIR:-$STATE_DIR/src}
-SCRIPT_DIR=$(dirname -- "$0")
-SCRIPT_DIR=$(cd -- "$SCRIPT_DIR" && pwd)
 URGENT=${URGENT:-false}
 KERNEL=${KERNEL:-latest}
 # Cached builders set TUNED_GCC=true to build with pkgs.vps.gcc.
@@ -109,7 +107,7 @@ fi
   exit 1
 }
 
-STATE_DIR="$STATE_DIR" sh "$SCRIPT_DIR/publish.sh" "$next"
+STATE_DIR="$STATE_DIR" sh "$SRC_DIR/host/publish.sh" "$next"
 
 if [ -n "$PUBLISH_CMD" ]; then
   bash -eu -o pipefail -c "$PUBLISH_CMD"

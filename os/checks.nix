@@ -15,13 +15,12 @@ let
       self.nixosConfigurations.server-aarch64
     else
       self.nixosConfigurations.server;
-  badConfig = server.extendModules {
-    modules = [
-      {
-        vps.backup.to = lib.mkForce "rest:https://user:pass@example.com/repo";
-      }
-    ];
-  };
+  rejectsSetting =
+    field: vps:
+    lib.any (a: !a.assertion && lib.hasPrefix "server.toml: ${field}" a.message)
+      (server.extendModules {
+        modules = [ { inherit vps; } ];
+      }).config.assertions;
   minimalConfig = server.extendModules {
     modules = [
       {
@@ -45,10 +44,21 @@ in
   system = server.config.system.build.toplevel;
   formatting = pkgs.nixfmt-tree.check nixFiles;
   bad-config =
-    if lib.any (a: !a.assertion && lib.hasInfix "backup.to" a.message) badConfig.config.assertions then
+    if
+      lib.all (to: rejectsSetting "backup.to" { backup.to = lib.mkForce to; }) [
+        "rest:https://user:pass@example.com/repo"
+        "sftp:user:pass@example.com:/repo"
+        "https://example.com/repo?token=test"
+      ]
+      && !rejectsSetting "backup.to" { backup.to = lib.mkForce "sftp:user@example.com:/repo"; }
+      && lib.all (channel: rejectsSetting "updates.channel" { updates.channel = lib.mkForce channel; }) [
+        "https://user@example.com/cache"
+        "https://example.com/cache?token=test"
+      ]
+    then
       pkgs.runCommandLocal "check-bad-config" { } "touch $out"
     else
-      throw "vps.backup.to password guard did not reject a URL holding a password";
+      throw "vps credential guards did not accept only the expected URLs";
   minimal-config =
     if lib.all (a: a.assertion) minimalConfig.config.assertions then
       builtins.seq minimalConfig.config.system.build.toplevel.drvPath (

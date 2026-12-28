@@ -8,6 +8,10 @@ case "$v" in
     exit 1
     ;;
 esac
+if ! [ "$v" -gt 0 ] 2>/dev/null; then
+  echo "invalid version: $v" >&2
+  exit 1
+fi
 STATE_DIR=${STATE_DIR:-$HOME/senorvps-vm}
 cd "$STATE_DIR"
 if [ ! -f "rel/$v.json" ] || [ ! -r "rel/$v.json" ]; then
@@ -18,12 +22,23 @@ if [ ! -f "rel/$v.json.minisig" ] || [ ! -r "rel/$v.json.minisig" ]; then
   echo "release signature missing or unreadable: rel/$v.json.minisig" >&2
   exit 1
 fi
-mkdir -p pub/channel/releases
-lockdir="pub/channel/.publish.lock"
-mkdir "$lockdir" 2>/dev/null || {
+mkdir -p run pub/channel/releases
+exec 9>run/publish.lock
+flock -n 9 || {
   echo "another publish is running" >&2
   exit 1
 }
+if [ -e pub/channel/latest ]; then
+  cur=$(tr -d '[:space:]' < pub/channel/latest)
+  if ! [ "$cur" -gt 0 ] 2>/dev/null; then
+    echo "invalid channel latest version" >&2
+    exit 1
+  fi
+  if [ "$v" -lt "$cur" ]; then
+    echo "refusing to move channel backward from $cur to $v" >&2
+    exit 1
+  fi
+fi
 cleanup() {
   rm -f -- \
     "pub/channel/releases/$v.json.tmp.$$" \
@@ -31,7 +46,6 @@ cleanup() {
     "pub/channel/latest.tmp.$$" \
     "pub/channel/release.json.tmp.$$" \
     "pub/channel/release.json.minisig.tmp.$$"
-  rmdir "$lockdir" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -53,10 +67,10 @@ else
   mv -f -- "$release_json.tmp.$$" "$release_json"
   mv -f -- "$release_sig.tmp.$$" "$release_sig"
 fi
-printf '%s\n' "$v" > "pub/channel/latest.tmp.$$"
-mv -f "pub/channel/latest.tmp.$$" pub/channel/latest
 cp -- "rel/$v.json" "pub/channel/release.json.tmp.$$"
 cp -- "rel/$v.json.minisig" "pub/channel/release.json.minisig.tmp.$$"
 mv -f -- "pub/channel/release.json.tmp.$$" pub/channel/release.json
 mv -f -- "pub/channel/release.json.minisig.tmp.$$" pub/channel/release.json.minisig
+printf '%s\n' "$v" > "pub/channel/latest.tmp.$$"
+mv -f "pub/channel/latest.tmp.$$" pub/channel/latest
 cat "pub/channel/releases/$v.json"

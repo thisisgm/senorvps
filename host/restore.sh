@@ -38,7 +38,8 @@ if [ -f "$src_key" ] && [ -s "$src_key" ]; then
 fi
 # Databases: use the consistent copies, not the files caught in the middle of writing
 db_failed=0
-c=/nixos/home/agent/.local/state/db-copy
+c=/nixos/home/agent/.local/state/vps/db-copy
+[ -d "$c" ] || c=/nixos/home/agent/.local/state/db-copy
 if [ -e "$c/index" ] || [ -L "$c/index" ]; then
   [ -f "$c/index" ] && [ ! -L "$c/index" ] || { echo "unsafe database copy index: stop" >&2; exit 1; }
   home_real=$(realpath -e /nixos/home/agent) || { echo "missing agent home: stop" >&2; exit 1; }
@@ -72,6 +73,7 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
 fi
 mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$pw" > /nixos/vps/secrets/backup-key)
 if [ -f /nixos/restore/.senorvps-restore ]; then rm -rf /nixos/restore; fi
+mkdir -p /nixos/vps/update
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"
 dumps=/nixos/home/agent/.local/state/restored-dumps

@@ -144,8 +144,13 @@ in
   # The settings end up in /nix/store, which every account can read
   config.assertions = [
     {
-      assertion = builtins.match ".*://[^/@]*:[^/@]*@.*" config.vps.backup.to == null;
-      message = "server.toml: backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=...";
+      assertion =
+        builtins.match ".*://[^/@]*:[^/@]*@.*|sftp:[^/@]*:[^/@]*@.*|.*[?].*" config.vps.backup.to == null;
+      message = "server.toml: backup.to must be free of passwords and query strings. Put credentials in /persist/vps/secrets/backup.env.";
+    }
+    {
+      assertion = builtins.match ".*[@?].*" config.vps.updates.channel == null;
+      message = "server.toml: updates.channel must be free of user info and query strings";
     }
     {
       assertion = config.vps.updates.channel == "" || config.vps.updates.keys != [ ];

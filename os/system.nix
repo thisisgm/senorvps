@@ -350,6 +350,7 @@ in
   services.openssh = {
     enable = true;
     openFirewall = false;
+    authorizedKeysInHomedir = false;
     hostKeys = [
       {
         path = "/var/lib/vps/ssh/host_ed25519";
@@ -365,6 +366,11 @@ in
         "agent"
       ];
     };
+  };
+  systemd.oomd = {
+    enable = true;
+    enableRootSlice = true;
+    enableUserSlices = true;
   };
   users.users.admin = {
     isNormalUser = true;

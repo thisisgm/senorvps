@@ -66,6 +66,12 @@ let
   sh = name: shWith name [ ];
   say = ''say(){ echo "$*"; echo "$(date -Is) $*" >> /persist/vps/history; }'';
   installTrial = "grep -qE '(^| )vps\\.trial=install( |$)' /proc/cmdline";
+  waitForTrial = ''
+    if grep -qE '(^| )vps\.trial=' /proc/cmdline && [ ! -e /run/vps-confirmed ]; then
+      echo "trial boot is not confirmed yet: waiting"
+      exit 0
+    fi
+  '';
   trialNotice = sh "vps-trial-notice" ''
     if ${installTrial} && [ ! -e /run/vps-confirmed ]; then
       deadline=$(sed -nE 's/(^|.* )vps\.deadline=([0-9]+)( .*|$)/\2/p' /proc/cmdline)
@@ -92,6 +98,12 @@ let
       curl -fsS -m 2 -o /dev/null ${t3Proxy}/.well-known/t3/environment 2>/dev/null
     }
   '';
+  t3VersionCheck = ''
+    t3_version() {
+      curl -fsS -m 5 ${t3Proxy}/.well-known/t3/environment |
+        jq -er '.serverVersion | strings | select(test("^[^[:space:][:cntrl:]]+$"))'
+    }
+  '';
   recordIncident = ''
     record_incident() {
       (
@@ -116,7 +128,10 @@ let
 
   # vps-boot <system> [current|trial]: write the boot menu. Disk ids were saved at install time.
   vpsBoot = sh "vps-boot" ''
+    # A rollback activation calls the boot hook through switch-to-configuration.
+    [ "''${VPS_KEEP_BOOT:-0}" != 1 ] || exit 0
     sys=$(readlink -f "$1"); slot=''${2:-current}; S=/persist/vps; . /persist/vps/disk.env   # UUID, GRUBDIR, PARAMS
+    [ -e "$sys/init" ] || { echo "missing system init: stop" >&2; exit 1; }
     normalize_params() {
       local token rest what where fstype opts out=""
       for token in $PARAMS; do
@@ -140,9 +155,10 @@ let
       PARAMS=$out
     }
     normalize_params
-    mkdir -p "$S/boot"; ln -sfn "$sys" "$S/boot/$slot"; ln -sfn "$sys" "/nix/var/nix/gcroots/vps-$slot"
     # Every system describes how it starts in boot.json (Nix's "bootspec")
-    entry(){ p=$(readlink -f "$S/boot/$2") || return 0; [ -e "$p/init" ] || return 0
+    entry(){
+      if [ "$2" = "$slot" ]; then p=$sys; else p=$(readlink -f "$S/boot/$2") || return 0; fi
+      [ -e "$p/init" ] || return 0
       b(){ jq -er ".\"org.nixos.bootspec.v1\" | $1" "$p/boot.json"; }
       kernel=$(b .kernel); init=$(b .init); args=$(b '.kernelParams | join(" ")'); initrd=$(b .initrd)   # one failure stops here: the old menu stays
       printf 'menuentry "%s" --id vps-%s {\n  linux ($vpsroot)%s init=%s %s %s %s\n  initrd ($vpsroot)%s\n}\n' "$1" "$2" "$kernel" "$init" "$PARAMS" "$args" "$3" "$initrd"; }
@@ -151,6 +167,7 @@ let
       printf 'if [ "$vps_try" = "1" ]; then\n  set vps_try=0\n  save_env vps_try\n  set default=vps-trial\n  set timeout=1\nelif [ "$vps_default" = "1" ]; then\n  set default=vps-current\n  set timeout=3\nfi\n'
     } > "$GRUBDIR/custom.cfg.new"; sync
     grub-script-check "$GRUBDIR/custom.cfg.new" || { echo "boot menu would be broken: not changed"; exit 1; }
+    mkdir -p "$S/boot"; ln -sfn "$sys" "$S/boot/$slot"; ln -sfn "$sys" "/nix/var/nix/gcroots/vps-$slot"
     mv "$GRUBDIR/custom.cfg.new" "$GRUBDIR/custom.cfg"; sync'';
 
   health = sh "vps-health" ''
@@ -219,6 +236,9 @@ let
     fi
     if [ -n "$backup_to" ] && [ -s /persist/vps/secrets/backup-key ] && [ ! -e /persist/vps/secrets/backup-key-acked ]; then
       add "ACTION: Save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+    fi
+    if [ -n "$backup_to" ] && [ -s /run/vps-backup-degraded.notice ]; then
+      add "$(cat /run/vps-backup-degraded.notice)"
     fi
     if [ -s "$tmp" ]; then
       chmod 0644 "$tmp"
@@ -336,6 +356,8 @@ let
         ${say}
         ${t3ServeCheck}
         [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo vps-confirm)" >&2; exit 1; }
+        exec 9>/run/vps-update.lock; flock 9
+        W=/persist/vps/update; mkdir -p "$W"
         backup_to=${lib.escapeShellArg settings.backup.to}
         B=/persist/vps/boot; sys=$(readlink -f $B/trial)
         booted=$(readlink -f /run/booted-system)
@@ -344,9 +366,12 @@ let
         old=$(readlink -f $B/current || true)
         if [ -e "$old/init" ] && [ "$old" != "$sys" ]; then ln -sfn "$old" $B/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous; fi
         nix-env -p /nix/var/nix/profiles/system --set "$sys"; vps-boot "$sys" current
-        if [ -e /persist/vps/update/toml.new ]; then mv /persist/vps/update/toml.new /persist/vps/update/toml; fi
-        . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1; sync; touch /run/vps-confirmed
-        mkdir -p /persist/vps/update; echo -n > /persist/vps/update/broken-before
+        . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1 vps_try=0
+        if [ -e "$W/toml.new" ]; then mv "$W/toml.new" "$W/toml"; fi
+        if [ -e "$W/toml" ]; then cp "$W/toml" "$W/toml-confirmed"; else rm -f "$W/toml-confirmed"; fi
+        rm -f "$W/trying" "$W/broken-before"
+        sync; touch /run/vps-confirmed
+        flock -u 9
         say "version $(cat /etc/vps/release) confirmed"
         vps-check-notices || true
         if ${installTrial}; then
@@ -561,11 +586,7 @@ let
     if ! has=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_runs';" 2>/dev/null); then
       exit 1
     fi
-    case $has in
-      1) ;;
-      0) exit 0 ;;
-      *) exit 1 ;;
-    esac
+    [ "$has" = 1 ] || exit 1
     if ! active=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE status IN ('preparing','starting','running','waiting');" 2>/dev/null); then
       exit 1
     fi
@@ -579,9 +600,55 @@ let
     ${say}
     ${recordIncident}
     C=${lib.escapeShellArg settings.updates.channel}
-    W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
+    ${waitForTrial}
+    [ ! -e /run/vps-rebooting ] || exit 0
+    W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1
+    keep_reboot_flag=0
+    cleanup() {
+      rm -f "$W/next"
+      if [ "$keep_reboot_flag" != 1 ]; then rm -f /run/vps-rebooting; fi
+    }
+    trap cleanup EXIT
+
+    reboot_ready() {
+      touch /run/vps-rebooting
+      case $(systemctl show -p ActiveState --value restic-backups-server.service || true) in
+        active|activating|reloading) say "$1: waiting for backup to finish"; return 1 ;;
+      esac
+    }
+    request_reboot() {
+      local rc
+      sync
+      # Keep the pending request and previous timestamp until reboot has been queued.
+      if systemctl reboot; then
+        keep_reboot_flag=1
+        touch last-reboot
+        rm -f reboot-pending
+      else
+        rc=$?
+        rm -f /run/vps-rebooting
+        record_incident update_reboot_failed "$1: reboot request failed (exit $rc)" "Inspect the system journal, then retry with sudo vps-drain."
+        say "$1: reboot request failed (exit $rc)"
+        return "$rc"
+      fi
+    }
+    recovery_reboot() {
+      . /persist/vps/disk.env
+      grub-editenv "$GRUBDIR/grubenv" set vps_default=1 vps_try=0
+      reboot_ready "rollback recovery" || return 0
+      say "rollback recovery: restarting into the confirmed system"
+      request_reboot "rollback recovery"
+    }
+    if [ -e /run/vps-rollback-recovery ]; then recovery_reboot; exit $?; fi
     if systemctl is-active -q vps-undo; then say "an earlier update was interrupted: waiting until it is taken back"; exit 0; fi
+    now=$(cat /etc/vps/release)
+    old=$(readlink -f /run/current-system); booted=$(readlink -f /run/booted-system)
+    confirmed=$(readlink -f /persist/vps/boot/current)
+    # Seed the digest for installations that predate it, while their confirmed system is running.
+    if [ "$old" = "$confirmed" ] && [ "$booted" = "$confirmed" ] && [ ! -e trying ] && [ -f toml ] && [ ! -e toml-confirmed ]; then
+      cp toml toml-confirmed
+    fi
     toml=$(sha256sum /persist/vps/server.toml | cut -c1-16)
     if [ -z "$C" ]; then
       if [ "$toml" = "$(cat toml 2>/dev/null)" ]; then
@@ -613,12 +680,25 @@ let
     else
       src=$(readlink -f "$s")
     fi
-    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$src#nixosConfigurations.${
+    new=$(nix build --option narinfo-cache-negative-ttl 0 --out-link "$W/next" --print-out-paths --no-write-lock-file "path:$src#nixosConfigurations.${
       if pkgs.stdenv.hostPlatform.isAarch64 then "server-aarch64" else "server"
     }.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
-    echo -n > broken-before; b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
-    [ -s broken-before ] && say "before update to $v already broken:$(cat broken-before)"
-    old=$(readlink -f /run/current-system); booted=$(readlink -f /run/booted-system)
+    if [ "$toml" != "$(sha256sum /persist/vps/server.toml | cut -c1-16)" ]; then
+      say "version $v: server.toml changed during the build; retry the update"
+      exit 1
+    fi
+    baseline_health() {
+      local b
+      : > broken-before
+      b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
+      if [ -s broken-before ]; then say "before update to $v already broken:$(cat broken-before)"; fi
+    }
+    stage_trial() {
+      TRIAL=update vps-boot "$new" trial
+      echo "$key" > trying; echo "$toml" > toml.new
+      . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_try=1
+    }
+    exec 7>/run/vps-t3-update.lock
     # Restart for another kernel, and for parts that Nix itself refuses to replace while running ("switch inhibitors")
     same=1; for f in kernel initrd kernel-params; do cmp -s "$new/$f" "$booted/$f" || same=0; done
     [ "$(readlink -f "$new/kernel-modules")" = "$(readlink -f "$booted/kernel-modules")" ] || same=0
@@ -632,77 +712,110 @@ let
         if [ "$urgent" = true ]; then pending_urgent=true; fi
         case $pending in ""|*[!0-9]*) pending="" ;; esac
       fi
-      effective_urgent=$pending_urgent
+      [ -n "$pending" ] || pending=$(date +%s)
       last=$(stat -c %Y last-reboot 2>/dev/null || echo 0)
-      if [ "$effective_urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
+      if [ "$pending_urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
+      echo "$pending $pending_urgent" > reboot-pending
       if ! vps-t3-idle; then
-        now_ts=$(date +%s)
-        [ -n "$pending" ] || pending=$now_ts
-        echo "$pending $pending_urgent" > reboot-pending
         elapsed=$(( $(date +%s) - pending ))
         if [ "$pending_urgent" = true ]; then limit=$(( ${toString settings.updates.urgent_defer_hours} * 3600 )); else limit=$(( ${toString settings.updates.max_defer_days} * 86400 )); fi
         if [ "$elapsed" -lt "$limit" ]; then say "version $v needs restart: deferred while T3 is active"; exit 0; fi
         say "version $v needs restart: defer limit reached with T3 active"
       fi
-      exec 7>/run/vps-t3-update.lock
       if ! flock -n 7; then
-        [ -f reboot-pending ] || echo "$(date +%s) $effective_urgent" > reboot-pending
         say "version $v needs restart: waiting for T3 maintenance to finish"
         exit 0
       fi
-      rm -f reboot-pending
-      if [ "$old" != "$booted" ] && [ -e "$old/init" ]; then vps-boot "$old" current; fi
-      TRIAL=update vps-boot "$new" trial; . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_try=1; echo "$key" > trying; echo "$toml" > toml.new; touch last-reboot
-      say "version $v: restarting to try it"; sync; touch /run/vps-rebooting; systemctl reboot; exit 0
+      reboot_ready "version $v needs restart" || exit 0
+      baseline_health
+      stage_trial
+      say "version $v: restarting to try it"
+      request_reboot "version $v"
+      exit 0
     fi
+    flock -n 7 || { say "version $v: waiting for T3 maintenance to finish"; exit 0; }
+    baseline_health
     # No restart needed: switch while running. A separate timer goes back even if this program dies.
     L=''${VPS_LIMIT:-300}; echo waiting > /run/vps-switch
     systemd-run -q --collect --unit=vps-undo "$old/sw/bin/bash" -c "$old/sw/bin/sleep $((L+120)); exec 8>/run/vps-switch.lock; $old/sw/bin/flock 8; if [ \"\$($old/sw/bin/cat /run/vps-switch)\" = keep ]; then exit 0; fi; echo undoing > /run/vps-switch; $old/bin/switch-to-configuration test"
     why="switch reported an error"
-    ok=1; "$new/bin/switch-to-configuration" test || ok=0
-    if [ "$ok" = 1 ]; then
-      if why=$(vps-health "$L"); then
-        exec 8>/run/vps-switch.lock; flock 8
-        if [ "$(cat /run/vps-switch)" = waiting ] && systemctl is-active -q vps-undo; then echo keep > /run/vps-switch; else ok=0; why="undo timer fired before confirmation"; fi
-        flock -u 8
-      else
-        ok=0
-      fi
+    ok=0
+    if "$new/bin/switch-to-configuration" test && [ "$(readlink -f /run/current-system)" = "$new" ]; then
+      if why=$(vps-health "$L"); then ok=1; fi
+    fi
+    exec 8>/run/vps-switch.lock; flock 8
+    if [ "$ok" = 1 ] && { [ "$(cat /run/vps-switch)" != waiting ] || ! systemctl is-active -q vps-undo; }; then
+      ok=0; why="undo timer fired before confirmation"
     fi
     if [ "$ok" = 1 ]; then
+      if [ "$new" = "$confirmed" ]; then
+        . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_try=0
+        echo "$toml" > toml-confirmed
+        rm -f trying toml.new broken-before /run/vps-live-trial
+      else
+        stage_trial
+        touch /run/vps-live-trial
+      fi
+      echo "$toml" > toml; rm -f reboot-pending
+      echo keep > /run/vps-switch
       systemctl stop vps-undo || true
-      nix-env -p /nix/var/nix/profiles/system --set "$new"
-      ln -sfn "$old" /persist/vps/boot/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous
-      TRIAL=update vps-boot "$new" trial; . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_try=1
-      touch /run/vps-live-trial
-      echo "$key" > trying; echo "$toml" > toml.new; echo "$toml" > toml; rm -f reboot-pending
       say "updated $now to $v without restart"
     else
-      systemctl stop vps-undo || true; "$old/bin/switch-to-configuration" test || true
       why=''${why:-switch reported an error}
-      record_incident update_rollback "version $v failed ($why); reverted to $now" "Bad release was skipped automatically; no action needed."
-      echo -n > broken-before; echo "$key" >> skipped; say "version $v failed ($why): went back to $now"; exit 1
+      if VPS_KEEP_BOOT=1 "$old/bin/switch-to-configuration" switch && [ "$(readlink -f /run/current-system)" = "$old" ]; then
+        echo keep > /run/vps-switch
+        systemctl stop vps-undo || true
+        record_incident update_rollback "version $v failed ($why); reverted to $now" "Bad release was skipped automatically; no action needed."
+        rm -f broken-before; echo "$key" >> skipped; say "version $v failed ($why): went back to $now"
+      else
+        record_incident update_rollback_failed "version $v failed ($why); activation of version $now could not be verified" "The confirmed system will be selected on reboot. Inspect the system journal."
+        echo "$key" > trying
+        echo "$(date +%s) true" > reboot-pending
+        touch /run/vps-rollback-recovery
+        flock -u 8
+        recovery_reboot
+      fi
+      exit 1
     fi'';
 
   t3update = shWith "vps-t3-update" [ t3Idle ] ''
     ${say}
+    ${recordIncident}
+    ${t3VersionCheck}
     as(){ runuser -u agent -- env -i HOME=/home/agent USER=agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/bash -lc "$1"; }
-    v(){ curl -fsS -m 5 http://127.0.0.1:3773/.well-known/t3/environment | jq -r .serverVersion; }
     W=/persist/vps/update; mkdir -p "$W"; exec 9> /run/vps-t3-update.lock; flock -n 9 || exit 0; defer=$(( ${toString settings.updates.max_defer_days} * 86400 ))
+    [ -e "$W/t3-pending" ] || date +%s > "$W/t3-pending"
     if ! vps-t3-idle; then
-      if [ ! -e "$W/t3-pending" ]; then date +%s > "$W/t3-pending"; fi
       pending=$(cat "$W/t3-pending" 2>/dev/null || date +%s)
       case $pending in ""|*[!0-9]*) pending=$(date +%s); echo "$pending" > "$W/t3-pending" ;; esac
       if [ $(( $(date +%s) - pending )) -lt "$defer" ]; then say "T3 update deferred: T3 active"; exit 0; fi
       say "T3 update proceeding after defer limit with T3 active"
     fi
+    a=$(t3_version 2>/dev/null) || a=""
+    rc=0; as "timeout 300 t3 update ''${1:-} --yes" || rc=$?
+    why=""
+    if [ "$rc" -ne 0 ]; then
+      why="update command exited with status $rc"
+    else
+      b=""
+      for _ in $(seq 60); do
+        if b=$(t3_version 2>/dev/null); then break; else b=""; fi
+        sleep 3
+      done
+      if [ -z "$b" ]; then why="health endpoint did not return a version"; fi
+    fi
+    if [ -n "$why" ]; then
+      record_incident t3_update_failed "T3 update failed: $why" "Inspect the T3 service journal, then retry with sudo vps-drain."
+      say "T3 update failed: $why"
+      exit 1
+    fi
     rm -f "$W/t3-pending"
-    a=$(v); as "timeout 300 t3 update ''${1:-} --yes" || true; b=""; for _ in $(seq 60); do b=$(v 2>/dev/null) && [ -n "$b" ] && break; sleep 3; done
-    if [ "$a" = "$b" ]; then echo "T3 already newest: $a"; else say "T3 $a to $b"; fi'';
+    if [ "$a" = "$b" ]; then echo "T3 already newest: $a"; else say "T3 updated to $b"; fi'';
 
   t3Maintain = shWith "vps-t3-maintain" [ t3Idle ] ''
     ${say}
     ${recordIncident}
+    ${t3VersionCheck}
     exec 9> /run/vps-t3-update.lock; flock -n 9 || { echo "T3 update or maintenance already running"; exit 0; }
     if ! vps-t3-idle; then say "maintenance deferred: T3 active"; exit 0; fi
     days=${toString settings.maintenance.t3_retention_days}
@@ -886,7 +999,7 @@ let
         fi
       done < <(phase1_paths | sort -z -n)
       while IFS= read -r -d "" entry; do
-        [ "$provider_bytes" -gt "$cap_bytes" ] || break
+        if [ "$(disk_free_pct)" -ge 15 ] && [ "$provider_bytes" -le "$cap_bytes" ]; then break; fi
         rest=''${entry#* }
         size=''${rest%% *}
         item=''${rest#* }
@@ -899,21 +1012,36 @@ let
         fi
       done < <(phase2_paths | sort -z -n)
       free_after=$(disk_free_pct)
-      record_incident disk_guard "reclaimed $reclaimed bytes from provider caches (free $start_free% to $free_after%)" "Disk usage hit the provider cache cap; clean large build outputs or /tmp scratch files."
+      record_incident disk_guard "reclaimed $reclaimed bytes from provider caches (free $start_free% to $free_after%)" "If disk pressure continues, clean large build outputs or temporary files."
       say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $free_after%, provider cache $start_provider to $provider_bytes bytes)"
     fi
 
     db=/home/agent/.t3/userdata/statev2.sqlite
-    size=$(stat -c %s "$db" 2>/dev/null || echo 0); need=$(( size * 3 / 2 + 2147483648 ))
+    size=$(stat -c %s "$db" 2>/dev/null || echo 0); need=$(( size * 2 + 2147483648 ))
     avail=$(df --output=avail -B1 /home/agent 2>/dev/null | tail -1 | tr -dc '0-9')
     if [ -z "$avail" ] || [ "$avail" -lt "$need" ]; then say "T3 maintenance skipped: compaction needs $need bytes free, only ''${avail:-0} available"; exit 0; fi
     if [ ! -x /home/agent/.local/bin/t3 ]; then say "T3 maintenance skipped: t3 is not installed"; exit 0; fi
     before=$(stat -c %s "$db" 2>/dev/null || echo 0)
-    if as "timeout 14400 t3 doctor --fix"; then after=$(stat -c %s "$db" 2>/dev/null || echo 0); say "T3 maintenance done: reclaimed $(( before - after )) bytes from statev2.sqlite"
-    else say "T3 maintenance failed: t3 doctor --fix did not complete"; fi
-    as "systemctl --user start t3code.service" || true
-    ok=0; for _ in $(seq 20); do if curl -fsS -m 5 -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; then ok=1; break; fi; sleep 3; done
-    if [ "$ok" != 1 ]; then say "T3 did not come back after maintenance"; fi'';
+    repaired=1; as "timeout 14400 t3 doctor --fix" || repaired=0
+    ready=0
+    if as "systemctl --user start t3code.service"; then
+      for _ in $(seq 20); do
+        if t3_version >/dev/null 2>&1; then ready=1; break; fi
+        sleep 3
+      done
+    fi
+    if [ "$ready" != 1 ]; then
+      record_incident t3_maintenance_failed "T3 did not restart after maintenance" "Inspect the T3 service journal and restart t3code.service."
+      say "T3 did not come back after maintenance"
+      exit 1
+    fi
+    if [ "$repaired" != 1 ]; then
+      record_incident t3_maintenance_failed "t3 doctor --fix did not complete" "Inspect the maintenance journal before retrying."
+      say "T3 maintenance failed: t3 doctor --fix did not complete"
+      exit 1
+    fi
+    after=$(stat -c %s "$db" 2>/dev/null || echo 0)
+    say "T3 maintenance done: reclaimed $(( before - after )) bytes from statev2.sqlite"'';
 
   backup =
     if settings.backup.to == "" then
@@ -922,8 +1050,16 @@ let
       sh "vps-backup" "systemctl start restic-backups-server; tail -n 1 /persist/vps/history";
 
   copyDatabases = sh "copy-databases" ''
-    umask 077; cd || exit; c=/home/agent/.local/state/db-copy; rm -rf /home/agent/.local/state/db-copy; mkdir -p "$c"; n=0
+    [ ! -e /run/vps-rebooting ] || { echo "backup deferred: reboot in progress" >&2; exit 1; }
+    umask 077; cd || exit; c=/home/agent/.local/state/vps/db-copy; rm -rf -- "$c"; mkdir -p "$c"; n=0
     export PATH="$HOME/.local/state/root/usr/bin:$PATH"
+    degraded() {
+      printf '%s\n' "$1" >&3
+      printf 'copy-databases: %s\n' "$1" >&2
+    }
+    user_service_active() {
+      XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user is-active -q "$1"
+    }
     data_need(){
       local dir=$1 size=0 need
       if [ -d "$dir" ]; then size=$(du -sb "$dir" 2>/dev/null | awk '{print $1}' || true); fi
@@ -935,36 +1071,43 @@ let
     avail(){ df --output=avail -B1 /home/agent 2>/dev/null | tail -1 | tr -dc '0-9'; }
     have_space(){ local a; a=$(avail); [ -n "$a" ] && [ "$a" -ge "$1" ]; }
     while IFS= read -r -d "" f; do
-      case $f in *$'\n'*) continue ;; esac
+      label=$(printf '%q' "$f")
+      case $f in *$'\n'*) degraded "$label: newline in filename"; continue ;; esac
       n=$((n+1)); size=$(stat -c %s "$f" 2>/dev/null || echo 0); need=$(( 2 * size + 1073741824 )); free=$(avail)
-      if [ -z "$free" ] || [ "$free" -lt "$need" ]; then echo "copy-databases: skipping $f: low disk space (need $need bytes, ''${free:-0} free)" >&2; continue; fi
-      if sqlite3 -init /dev/null -readonly "$f" ".timeout 20000" ".backup $c/$n"; then echo "$n $f" >> "$c/index"; else rm -f "$c/$n"; echo "copy-databases: failed $f" >&2; fi
-    done < <(find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 || true)
+      if [ -z "$free" ] || [ "$free" -lt "$need" ]; then degraded "$label: low disk space (need $need bytes, ''${free:-0} free)"; continue; fi
+      if ! command -v sqlite3 >/dev/null 2>&1; then degraded "$label: sqlite3 is missing"
+      elif ! sqlite3 -init /dev/null -readonly "$f" ".timeout 20000" ".backup $c/$n" ||
+        ! printf '%s %s\n' "$n" "$f" >> "$c/index"; then
+        rm -f "$c/$n"; degraded "$label: SQLite copy failed"
+      fi
+    done < <(find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 || degraded "SQLite: database scan did not finish")
     # Consistent dumps of local databases when their clients are installed
     pg_up=0
     if command -v pg_isready >/dev/null 2>&1 && pg_isready -q 2>/dev/null; then pg_up=1
+    elif user_service_active postgresql.service; then pg_up=1
     elif [ -d /run/postgresql ]; then for s in /run/postgresql/.s.PGSQL.*; do if [ -S "$s" ]; then pg_up=1; fi; done; fi
     if [ "$pg_up" = 1 ]; then
-      if ! command -v pg_dumpall >/dev/null 2>&1; then echo "copy-databases: PostgreSQL is running but pg_dumpall is missing" >&2
-      elif ! have_space "$(data_need /home/agent/.local/state/postgresql)"; then echo "copy-databases: skipping PostgreSQL dump: low disk space" >&2
-      elif pg_dumpall > "$c/postgres.sql.tmp"; then mv "$c/postgres.sql.tmp" "$c/postgres.sql"
-      else rm -f "$c/postgres.sql.tmp"; echo "copy-databases: failed PostgreSQL dump" >&2; fi
+      if ! command -v pg_dumpall >/dev/null 2>&1; then degraded "PostgreSQL: pg_dumpall is missing"
+      elif ! have_space "$(data_need /home/agent/.local/state/postgresql)"; then degraded "PostgreSQL: low disk space"
+      elif ! pg_dumpall > "$c/postgres.sql.tmp" || ! mv "$c/postgres.sql.tmp" "$c/postgres.sql"; then
+        rm -f "$c/postgres.sql.tmp"; degraded "PostgreSQL: dump failed"
+      fi
     fi
     mariadb_up=0
-    if mariadb-admin ping >/dev/null 2>&1 || mysqladmin ping >/dev/null 2>&1; then mariadb_up=1; fi
+    if mariadb-admin ping >/dev/null 2>&1 || mysqladmin ping >/dev/null 2>&1 || user_service_active mariadb.service; then mariadb_up=1; fi
     if [ "$mariadb_up" = 1 ]; then
       dump=""
       if command -v mariadb-dump >/dev/null 2>&1; then dump=mariadb-dump
       elif command -v mysqldump >/dev/null 2>&1; then dump=mysqldump; fi
-      if [ -z "$dump" ]; then echo "copy-databases: MariaDB is running but mariadb-dump is missing" >&2
-      elif ! have_space "$(data_need /home/agent/.local/state/mariadb)"; then echo "copy-databases: skipping MariaDB dump: low disk space" >&2
+      if [ -z "$dump" ]; then degraded "MariaDB: mariadb-dump is missing"
+      elif ! have_space "$(data_need /home/agent/.local/state/mariadb)"; then degraded "MariaDB: low disk space"
       elif ! "$dump" -u root --all-databases --single-transaction > "$c/mariadb.sql.tmp" 2>/dev/null && ! "$dump" --all-databases --single-transaction > "$c/mariadb.sql.tmp" 2>/dev/null; then
-        rm -f "$c/mariadb.sql.tmp"; echo "copy-databases: failed MariaDB dump" >&2
-      else
-        mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"
+        rm -f "$c/mariadb.sql.tmp"; degraded "MariaDB: dump failed"
+      elif ! mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"; then
+        rm -f "$c/mariadb.sql.tmp"; degraded "MariaDB: could not save dump"
       fi
     fi
-    if command -v redis-cli >/dev/null 2>&1 && [ "$(redis-cli ping 2>/dev/null || true)" = PONG ]; then
+    if [ "$(redis-cli ping 2>/dev/null || true)" = PONG ]; then
       redis_dir=/home/agent/.local/state/redis; rdb=0
       if [ -d "$redis_dir" ]; then
         rdb=$(du -sb "$redis_dir" 2>/dev/null | awk '{print $1}' || true)
@@ -972,11 +1115,11 @@ let
       fi
       redis_need=$(( 2 * rdb + 1073741824 )); redis_free=$(avail)
       if [ -z "$redis_free" ] || [ "$redis_free" -lt "$redis_need" ]; then
-        echo "copy-databases: skipping Redis BGSAVE: low disk space (need $redis_need bytes, ''${redis_free:-0} free)" >&2
+        degraded "Redis: low disk space (need $redis_need bytes, ''${redis_free:-0} free)"
       else
         last=$(redis-cli LASTSAVE 2>/dev/null || true)
         case $last in ""|*[!0-9]*) last=0 ;; esac
-        if ! redis-cli bgsave >/dev/null 2>&1; then echo "copy-databases: Redis BGSAVE failed" >&2
+        if ! redis-cli -e bgsave >/dev/null 2>&1; then degraded "Redis: BGSAVE failed"
         else
           saved=0
           for _ in $(seq 30); do
@@ -985,15 +1128,20 @@ let
             if [ "$now" -gt "$last" ]; then saved=1; break; fi
             sleep 1
           done
-          if [ "$saved" != 1 ]; then echo "copy-databases: Redis BGSAVE did not finish within 30s" >&2; fi
+          if [ "$saved" != 1 ]; then degraded "Redis: BGSAVE did not finish within 30s"; fi
         fi
       fi
+    elif user_service_active redis-server.service; then
+      degraded "Redis: redis-cli is missing or cannot connect"
     fi'';
 
   nightly = shWith "vps-nightly" [ checkNotices update t3update ] ''
+    exec 9>/run/vps-update.lock; flock -n 9 || exit 0
+    ${waitForTrial}
+    exec 9>&-
     ok=0; vps-check-notices || true; vps-update || ok=$?
-    [ ! -e /run/vps-rebooting ] || exit 0
-    timeout 600 vps-t3-update || true
+    if [ -e /run/vps-rebooting ] || [ -e /run/vps-rollback-recovery ]; then exit "$ok"; fi
+    timeout 600 vps-t3-update || ok=$?
     # Packages that the agent installed follow the release too
     timeout 600 runuser -u agent -- env -i HOME=/home/agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/systemd-run --user --wait --quiet /run/current-system/agent/bin/apt upgrade -y || true
     timeout 300 runuser -u agent -- env -i XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/systemctl --user start agent-node-update || true
@@ -1001,6 +1149,11 @@ let
     exit $ok'';
 
   drain = shWith "vps-drain" [ t3Idle update t3update ] ''
+    exec 9>/run/vps-update.lock; flock -n 9 || exit 0
+    ${waitForTrial}
+    exec 9>&-
+    [ ! -e /run/vps-rebooting ] || exit 0
+    if [ -e /run/vps-rollback-recovery ]; then vps-update; exit $?; fi
     W=/persist/vps/update
     [ -e "$W/t3-pending" ] || [ -e "$W/reboot-pending" ] || exit 0
     now=$(date +%s); idle=0
@@ -1021,8 +1174,10 @@ let
       fi
       if [ "$expired" = 0 ]; then exit 0; fi
     fi
-    if [ -e "$W/t3-pending" ] && flock -n /run/vps-t3-update.lock true; then vps-t3-update || true; fi
-    if [ -e "$W/reboot-pending" ] && flock -n /run/vps-update.lock true; then vps-update || true; fi'';
+    ok=0
+    if [ -e "$W/t3-pending" ]; then vps-t3-update || ok=$?; fi
+    if [ -e "$W/reboot-pending" ]; then vps-update || ok=$?; fi
+    exit "$ok"'';
 
   t3ready = sh "vps-t3-ready" ''
     until curl -fsS -m 5 -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; do sleep 5; done
@@ -1032,7 +1187,7 @@ let
     ${say}
     kind=$(sed -n 's/.*vps.trial=\([a-z]*\).*/\1/p' /proc/cmdline); limit=$(sed -n 's/.*vps.deadline=\([0-9]*\).*/\1/p' /proc/cmdline); cd /persist/vps || exit
     if [ "$kind" = update ]; then
-      if why=$(vps-health "$limit"); then vps-confirm; rm -f /persist/vps/update/trying; exit 0; fi
+      if why=$(vps-health "$limit"); then vps-confirm; exit 0; fi
       say "new version is not healthy ($why): going back"; echo "VPS-GUARD: going back" > /dev/console
     else
       for _ in $(seq "$limit"); do [ -e /run/vps-confirmed ] && exit 0; sleep 1; done
@@ -1045,7 +1200,10 @@ let
     ${recordIncident}
     cd /persist/vps/update || exit; key=$(cat trying); v=''${key%%:*}
     record_incident boot_rollback "version $v failed to boot; reverted to previous system" "Bad release was skipped automatically; verify services and disk if unexpected."
-    echo "$key" >> skipped; rm -f /persist/vps/update/trying; say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
+    if [ -e toml-confirmed ]; then cp toml-confirmed toml; else rm -f toml; fi
+    if ! grep -qxF "$key" skipped 2>/dev/null; then echo "$key" >> skipped; fi
+    rm -f toml.new broken-before trying
+    say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
 
   tools = [
     vpsBoot
@@ -1182,6 +1340,7 @@ in
     backupPrepareCommand = lib.getExe (
       sh "vps-backup-prepare" ''
         ${say}
+        [ ! -e /run/vps-rebooting ] || { echo "backup deferred: reboot in progress"; exit 1; }
         if [ ! -s /persist/vps/secrets/backup-key ]; then
           (umask 077; head -c 32 /dev/urandom | base64 > /persist/vps/secrets/backup-key)
           say "backup key created: save /persist/vps/secrets/backup-key (and backup.env if using remote storage) somewhere off this server"
@@ -1189,27 +1348,51 @@ in
         ${lib.getExe checkNotices} || true
         # A database copied while in use can be broken: take a consistent copy first
         # Runs as the agent: these files belong to the agent and must never be opened with root power
-        runuser -u agent -- env -i HOME=/home/agent "${lib.getExe copyDatabases}"''
+        umask 077
+        if ! runuser -u agent -- env -i HOME=/home/agent "${lib.getExe copyDatabases}" 3> /run/vps-backup-degraded; then
+          if [ -e /run/vps-rebooting ]; then
+            rm -f /run/vps-backup-degraded
+            exit 1
+          fi
+          echo "Database copy preparation did not finish" >> /run/vps-backup-degraded
+        fi''
     );
     backupCleanupCommand = lib.getExe (
-      sh "vps-backup-report" ''
+      shWith "vps-backup-report" [ checkNotices ] ''
         ${say}
         ${recordIncident}
+        if [ -e /run/vps-rebooting ] && [ ! -e /run/vps-backup-degraded ]; then exit 0; fi
+        if ! runuser -u agent -- rm -rf -- /home/agent/.local/state/vps/db-copy; then
+          echo "Database copy cleanup failed" >> /run/vps-backup-degraded
+        fi
         if [ "$SERVICE_RESULT" = success ]; then
-          say "backup done"
+          if [ -s /run/vps-backup-degraded ]; then
+            details=$(paste -sd ';' /run/vps-backup-degraded)
+            hint="Check disk space and database clients, then rerun sudo vps-backup. See journalctl -u restic-backups-server."
+            record_incident backup_degraded "database backup degraded: $details" "$hint"
+            printf 'ACTION: Database backup degraded (%s). %s\n' "$details" "$hint" > /run/vps-backup-degraded.notice
+            say "backup degraded: $details"
+          else
+            rm -f /run/vps-backup-degraded.notice
+            say "backup done"
+          fi
+          vps-check-notices || true
         else
           record_incident backup_failed "nightly restic backup failed" "Check backup disk space or remote credentials; inspect journalctl -u restic-backups-server."
           say "backup FAILED: see journalctl -u restic-backups-server"
-        fi''
+        fi
+        rm -f /run/vps-backup-degraded''
     );
   };
   systemd.services.restic-backups-server = lib.mkIf (settings.backup.to != "") {
+    unitConfig.ConditionPathExists = "!/run/vps-rebooting";
     serviceConfig = {
       Nice = 10;
       IOSchedulingClass = "idle";
       TimeoutStartSec = "6h";
     };
   };
+  systemd.tmpfiles.rules = [ "z /persist/vps/secrets/backup-key 0600 root root -" ];
   systemd.tmpfiles.settings.vps-secrets = {
     "/persist/vps/secrets".d.mode = "0700";
     "/persist/vps/secrets/backup.env".f.mode = "0600";
@@ -1312,6 +1495,10 @@ in
   # Started the known-good version while a trial was open: that trial failed. Skip it.
   systemd.services.vps-trial-failed = {
     wantedBy = [ "multi-user.target" ];
+    before = [
+      "vps-nightly.service"
+      "vps-drain.service"
+    ];
     unitConfig = {
       ConditionKernelCommandLine = "!vps.trial";
       ConditionPathExists = [

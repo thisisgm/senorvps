@@ -9,6 +9,10 @@ if ! [[ "$v" =~ ^[1-9][0-9]*$ ]]; then
   echo "invalid version: $v" >&2
   exit 1
 fi
+case "$b" in
+  ""|ssh|boot) ;;
+  *) echo "invalid break mode: $b" >&2; exit 1 ;;
+esac
 [[ "$u" == true || "$u" == false ]] || { echo "invalid urgent flag: $u" >&2; exit 1; }
 [[ "$tg" == true || "$tg" == false ]] || { echo "invalid tuned_gcc flag: $tg" >&2; exit 1; }
 [[ "$k" == latest || "$k" =~ ^[0-9]+_[0-9]+$ ]] || { echo "invalid kernel: $k" >&2; exit 1; }
@@ -25,6 +29,9 @@ case "$SYSTEM" in
   aarch64-linux) config_name=server-aarch64 ;;
   *) echo "unsupported system: $SYSTEM" >&2; exit 1 ;;
 esac
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S warning "$SRC_DIR"/host/*.sh
+fi
 # Building SYSTEM=aarch64-linux needs a native aarch64-linux builder (or binfmt emulation), because replaceDependencies evaluates a derivation for the target system.
 mkdir -p "$STATE_DIR/run" "$STATE_DIR/pub/channel"
 rev=$(nix eval --raw --impure --expr "(builtins.fromJSON (builtins.readFile \"$SRC_DIR/flake.lock\")).nodes.nixpkgs.locked.rev")
@@ -43,7 +50,7 @@ check_config="experimental-features = nix-command flakes auto-allocate-uids cgro
 auto-allocate-uids = true
 use-cgroups = true
 system-features = nixos-test uid-range benchmark big-parallel"
-checks=("path:$src#checks.$SYSTEM."{formatting,bad-config,behaviour,scripts})
+checks=("path:$src#checks.$SYSTEM."{formatting,bad-config,minimal-config,updates-channel-key-guard,behaviour,scripts})
 if [ "$(id -u)" -eq 0 ]; then
   NIX_REMOTE=local NIX_CONFIG="$check_config" nix build --no-link "${checks[@]}" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
   ln -sfn "$sys" "/nix/var/nix/gcroots/rel$v"

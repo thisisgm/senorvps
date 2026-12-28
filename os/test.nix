@@ -80,6 +80,12 @@ pkgs.testers.runNixOSTest {
     p = subprocess.Popen(["/run/current-system/agent/bin/senormcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     def rpc(i, method, params=None):
         msg = {"jsonrpc": "2.0", "id": i, "method": method}
+        if method != "initialize":
+            if params is None:
+                params = {}
+            meta = params.setdefault("_meta", {})
+            meta.setdefault("io.modelcontextprotocol/protocolVersion", "2026-07-28")
+            meta.setdefault("io.modelcontextprotocol/clientCapabilities", {})
         if params is not None:
             msg["params"] = params
         p.stdin.write(json.dumps(msg) + "\\n")

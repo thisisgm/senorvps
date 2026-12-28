@@ -367,13 +367,11 @@ in
     after = [ "agent-root.service" ];
     before = [ "user@1000.service" ];
     requiredBy = [ "user@1000.service" ];
-    wantedBy = [ "multi-user.target" ];
     restartIfChanged = false;
     stopIfChanged = false;
     unitConfig.X-StopOnRemoval = false;
     serviceConfig = {
       Type = "oneshot";
-      RemainAfterExit = true;
       ExecStart = lib.getExe verify;
     };
   };
@@ -384,9 +382,10 @@ in
     # The name cache is a service of root and answers from root's /etc/hosts. Without it, programs read the agent's.
     # Running agents can still use files of the release they started with, so those must survive the nightly clean-up
     serviceConfig.ExecStartPre = [
-      "+${pkgs.bash}/bin/sh -c '${pkgs.coreutils}/bin/ln -sfn $$(${pkgs.coreutils}/bin/readlink -f /run/current-system) /nix/var/nix/gcroots/agent-etc'"
+      "+${pkgs.bash}/bin/sh -c '${pkgs.coreutils}/bin/ln -sfn \"$$(${pkgs.coreutils}/bin/readlink -f /run/current-system)\" /nix/var/nix/gcroots/agent-etc'"
     ];
     after = [ "nscd.service" ];
+    serviceConfig.MemoryLow = "512M";
     serviceConfig.TemporaryFileSystem = [ "/run/nscd:ro" ];
     serviceConfig.BindPaths = map (b: "${b.from}:${b.to}") binds;
   };
