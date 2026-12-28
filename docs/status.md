@@ -9,7 +9,7 @@ T3's own updater and every usual tool simply work.
 Release 20: install, trial start, way back, updates with and without a restart, backup, restore into an empty folder, security 21 of 21,
 97 agent tasks, containers 21 of 21, real T3 chats, T3's updater for five providers. See `server-test.md`, `comparison.md`, `tools.md`.
 
-Releases 22 to 28 were then live-proven on the Hetzner CPX32 test server:
+Releases 22 to 32 were then live-proven on the Hetzner CPX32 test server:
 - Release 22: trial-booted and auto-confirmed in 26 s; boot menu generated from `boot.json`; tmpfiles directories created cleanly after a cold reboot;
   `direnv` and `nix-direnv` working; bad `server.toml` refused; backup failure report verified.
 - Release 23: live-switched without restart; `vps-backup` succeeded with SQLite `db-copy` snapshots; sandbox restore verified (settings, server
@@ -28,6 +28,24 @@ Releases 22 to 28 were then live-proven on the Hetzner CPX32 test server:
   `metacopy=on`, compiled C `cc-front` and `exec-shim`, `glibc` `gconv-modules.cache` for agent `bash`/`sed`/`grep`/`awk`, and batched `.deb`
   extraction.
 - Release 28: live-switched from Release 27 without restart, `user@1000` PID unchanged (`760 -> 760`), `vps-health` healthy, 0 failed units.
+- Release 29 (Wave 4): automated daily publisher pipeline (`host/newest.sh`, unified `os/pkgs/newest.json` for 18 tools, shared POSIX-locked
+  immutable `host/publish.sh` with atomic `latest` pointer, `host/daily-release.sh`, SHA-pinned `daily-update.yml` and `release.yml`) and
+  `senormcp` (MCP `2026-07-28` `server/discover` plus `io.modelcontextprotocol/skills`, legacy `2025-11-25`, and read-only tools) wired across
+  T3 Code, Claude, Codex, OpenCode, and universal on-disk skills. Live-switched 28 to 29 with `user@1000` uninterrupted; a second
+  `daily-release.sh` run skipped idempotently.
+- Release 30 (Wave 5): compact `senormcp` handshake `instructions` advertising preinstalled tools and MCP boundaries; one-command installer
+  polish (`host/install.sh` plus `host/pack.sh` deriving `ARCH` from `$sys/system`, verified `restore.sh`, and single-user rebuild on custom or
+  restored `server.toml`), in-system `vps-join` (`tailscale serve` HTTPS T3), `vps-finish`, `vps-ack-backup-key`, `vps-check-notices` plus
+  admin-only login notices, and `vps-status`; full `aarch64-linux` (ARM64) flake, 17 binary tool pins plus Git source, ARM64 Node, and ARM64
+  `apt.sh`, `first-use.sh`, `vps-update`, and `ttyAMA0` support. Live-switched 29 to 30 without restart; `host/pack.sh 30` verified.
+- Release 31 (Wave 6): `[fleet]` declarative options (`slot` 0 to 6, validated `peers`, `health_port` 1024 to 65535), staggered default
+  backup, update, compaction, GC, and optimise schedules, hardened tailnet-only read-only `vps-fleet-health` daemon (`senormcp --serve-health`,
+  pre-parse loopback plus tailnet allowlist, concurrency cap, 2 s request deadline, bind-conflict retry), `senormcp` `fleet_status` tool
+  (direct HTTP, no redirects or proxies, monotonic deadline, strict payload sanitization, live WAL `orchestration_v2_projection_runs` count,
+  local interface, loopback, and `.ts.net` self-dedup), and builder parity (`cargo-nextest`, `sccache`, `btop`). Live-switched 30 to 31
+  without restart.
+- Release 32 (`9ddbdeb9`): trimmed the `agent-browser` handshake prompt from `skills get core` to a compact 1-line CLI summary, saving 3,100
+  to 5,000 tokens per browser session; live-switched 31 to 32 without restart.
 
 ## Performance and batteries
 Release 27 live benchmarks on the Hetzner CPX32 test server:
@@ -41,12 +59,21 @@ Release 27 live benchmarks on the Hetzner CPX32 test server:
   `lazygit`, `docker-compose`, `agent-browser`); `vps-t3-maintain` and `vps-backup` passed cleanly.
 - Public GitHub Actions CI (`shellcheck`, `nix fmt -- --ci`, `nix flake check`) passing on `main`.
 
+Release 31 and Release 32 full battery proof on the Hetzner CPX32 test server:
+- Security 21 of 21, containers 23 of 23, agent tasks `k-a` to `k-d` 78 of 78 (0 failures), and 43 of 43 preinstalled tools including
+  `cargo-nextest 0.9.151`, `sccache 0.19.0`, `btop 1.4.8`, and Blood `bjq 0.1.2`.
+- 4-layer browser proof: `agent-browser`, headless Chrome, Playwright, and `agent-screen-mcp`; 0 MCP tool overlaps across `senormcp`,
+  `desktop`, and `t3-code`.
+- `vps-t3-maintain`, `restic-backups-server`, `vps-fleet-health`, and `tests/host/download.sh` 5 of 5 passed cleanly.
+- 3-agent head-to-head of SenorVPS Release 32 against t3OS 0.0.8: -60% shell calls, -46% estimated tokens, and 0 against 10 exploratory env
+  probes (full table in `comparison.md`).
+
 ## Next, in this order
-1. Automated daily publisher pipeline: `nix flake update`, 18 upstream tools, `nix flake check` gate, signed channel publish.
-2. `senormcp` (MCP Skills extension and read-only server tools) and universal on-disk skills across all coding-agent harnesses.
-3. One-command installer polish: confirm, join Tailscale, remove old system, open T3 on tailnet, warn before Tailscale key expiry, off-box backup key
-   acknowledgement.
-4. Full restore on a fresh server and ARM64 support.
+Done: automated daily publisher pipeline, `senormcp` and universal on-disk skills across coding-agent harnesses, one-command installer polish,
+and the full-restore path plus ARM64 support (Releases 29 to 32, see `server-test.md` and `comparison.md`).
+Remaining optional items:
+1. Live fresh-hardware ARM64 boot and install test when an ARM64 test box is provisioned.
+2. Optional public release tag and channel publication on GM's word.
 
 ## Not better than t3OS yet
 Bash start (4.2 ms against 3 ms) and `npm ci` slightly. C compiling is faster on one small file but about 6 to 8% slower on the whole Lua

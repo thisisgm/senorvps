@@ -82,3 +82,27 @@ Measured on the same Hetzner CPX32 test server in the agent mount namespace, wit
 - `strace` confirmed `gconv-modules.cache` is used with 0 opens of `gconv-modules-extra.conf`.
 - Python and Node run through the compiled `exec-shim`; Python's `sys.prefix` is `/home/agent/.local/share/python`.
 - Release 27 adds the compiled C `cc-front` and `exec-shim`, the `glibc` `gconv-modules.cache`, and batched `.deb` extraction.
+
+## Agent token and tool-call efficiency (Release 32), 2026-12-28
+
+Three independent coding-agent harnesses ran the same 5-task VPS suite against live SenorVPS Release 32 versus the t3OS 0.0.8 container on the
+same Hetzner CPX32 test server. SenorVPS received the `senormcp` handshake `instructions` and `/usr/bin/senormcp`. The suite covered a 20-file
+code replacement, an 80 px image thumbnail with YAML-to-JSON extraction, a local HTTP headless browser title and PNG screenshot, a persistent
+`systemd-run --user` background job lifecycle, and a live CPU, RAM, disk and drain readiness check.
+
+| Harness | Shell calls (SenorVPS vs t3OS) | Env probes | Est. tokens (I/O + reasoning + reply) | Wall time |
+|---|---|---|---|---|
+| Agent 1 | 2 vs 3 (-33%) | 0 vs 3 | 3,144 vs 4,331 (-27%) | 41.4 s vs 43.0 s |
+| Agent 2 | 2 vs 10 (-80%) | 0 vs 4 | 2,248 vs 6,419 (-65%) | 114.1 s vs 136.1 s |
+| Agent 3 | 4 vs 7 (-43%) | 0 vs 3 | 3,966 vs 6,442 (-38%) | 56.4 s vs 107.0 s |
+| Total | 8 vs 20 (-60%) | 0 vs 10 | 9,358 vs 17,192 (-46%) | 211.9 s vs 286.1 s |
+
+- All 3 agents passed 5 of 5 tasks on both systems. On SenorVPS every agent used 0 exploratory probes (`which`, `command -v`, `compgen`, reading
+  `/etc/t3os/AGENTS.md`) against 10 probes on t3OS, and read live drain and readiness state cleanly from `senormcp`. `t3os doctor` crashed with
+  `FileNotFoundError` inside the t3OS container.
+- Even including the roughly 300-token one-time `senormcp` handshake string, net token reduction is about 40% across all 3 agents.
+- Benchmarking on Release 31 caught that mentioning `agent-browser skills get core` in the handshake caused agents to dump 12.5 to 19.8 KB
+  (about 3,100 to 5,000 tokens) into context. Replacing it with a compact 1-line CLI summary in Release 32 (`9ddbdeb9`) cut Agent 1 tokens by 42%
+  (5,431 to 3,144) and Agent 2 tokens by 71% (7,756 to 2,248).
+- Verified live 0 tool-name overlap across `senormcp` (`server_info`, `fleet_status`, `skill_list`, `skill_read`), `desktop` (`agent-screen-mcp`,
+  12 tools), and `t3-code` MCP tools, with explicit non-overlapping boundaries in `senormcp` instructions and skills.
