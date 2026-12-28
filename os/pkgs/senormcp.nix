@@ -120,21 +120,33 @@ stdenvNoCC.mkDerivation {
         return reply
 
     discover = rpc("server/discover")["result"]
-    assert discover["protocolVersions"] == [
+    assert discover["resultType"] == "complete", discover
+    assert discover["supportedVersions"] == [
         "2026-07-28",
         "2025-11-25",
         "2025-06-18",
         "2025-03-26",
         "2024-11-05",
     ], discover
-    assert discover["serverInfo"] == {
+    assert discover["_meta"]["io.modelcontextprotocol/serverInfo"] == {
         "name": "senormcp",
         "version": "1.0.0",
     }, discover
+    assert discover["ttlMs"] == 300000, discover
+    assert discover["cacheScope"] == "public", discover
     dcaps = discover["capabilities"]
     assert "resources" in dcaps and "tools" in dcaps, dcaps
     dskill = dcaps["extensions"]["io.modelcontextprotocol/skills"]
     assert dskill["directoryRead"] is False, dcaps
+
+    for bad_method in ("server/discover", "skills/list"):
+        bad_version = rpc(
+            bad_method,
+            {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}},
+        )
+        assert bad_version["error"]["code"] == -32022, bad_version
+        assert "2026-07-28" in bad_version["error"]["data"]["supported"], bad_version
+        assert bad_version["error"]["data"]["requested"] == "1900-01-01", bad_version
 
     init = rpc(
         "initialize",
@@ -263,6 +275,7 @@ stdenvNoCC.mkDerivation {
 
     info_reply = rpc("tools/call", {"name": "server_info", "arguments": {}})
     info_content = info_reply["result"]["content"]
+    assert info_reply["result"]["resultType"] == "complete", info_reply
     assert info_reply["result"]["isError"] is False, info_reply
     info = json.loads(info_content[0]["text"])
     for key in ("release", "kernel", "arch", "nproc", "memory", "disk", "tools", "skills"):
@@ -270,6 +283,7 @@ stdenvNoCC.mkDerivation {
     assert info["skills"] == expected, info["skills"]
 
     list_reply = rpc("tools/call", {"name": "skill_list", "arguments": {}})
+    assert list_reply["result"]["resultType"] == "complete", list_reply
     assert list_reply["result"]["isError"] is False, list_reply
     skill_list = json.loads(list_reply["result"]["content"][0]["text"])
     assert [entry["name"] for entry in skill_list] == expected, skill_list
@@ -282,6 +296,7 @@ stdenvNoCC.mkDerivation {
         "tools/call",
         {"name": "skill_read", "arguments": {"name": "senorvps-environment"}},
     )
+    assert read_reply["result"]["resultType"] == "complete", read_reply
     assert read_reply["result"]["isError"] is False, read_reply
     text = read_reply["result"]["content"][0]["text"]
     assert text.startswith("---\nname: senorvps-environment\n"), text[:80]
@@ -289,6 +304,7 @@ stdenvNoCC.mkDerivation {
         "tools/call",
         {"name": "skill_read", "arguments": {"name": "../../etc/passwd"}},
     )
+    assert unknown_reply["result"]["resultType"] == "complete", unknown_reply
     assert unknown_reply["result"]["isError"] is True, unknown_reply
 
     def send_raw(line):
@@ -299,6 +315,7 @@ stdenvNoCC.mkDerivation {
         "tools/call",
         {"name": "skill_read", "arguments": {"name": "\ud800"}},
     )
+    assert surrogate_reply["result"]["resultType"] == "complete", surrogate_reply
     assert surrogate_reply["result"]["isError"] is True, surrogate_reply
     assert rpc("ping")["result"] == {}
 

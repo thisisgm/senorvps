@@ -64,9 +64,20 @@ pkgs.testers.runNixOSTest {
         assert out["id"] == i, out
         return out
     discover = rpc(1, "server/discover")["result"]
-    assert "2026-07-28" in discover["protocolVersions"], discover
+    assert discover["resultType"] == "complete", discover
+    assert "2026-07-28" in discover["supportedVersions"], discover
+    assert discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "senormcp", discover
+    assert discover["ttlMs"] == 300000 and discover["cacheScope"] == "public", discover
     dcaps = discover["capabilities"]
     assert dcaps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"] is False, dcaps
+    bad_discover = rpc(100, "server/discover", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}})
+    assert bad_discover["error"]["code"] == -32022, bad_discover
+    assert "2026-07-28" in bad_discover["error"]["data"]["supported"], bad_discover
+    assert bad_discover["error"]["data"]["requested"] == "1900-01-01", bad_discover
+    bad_skills = rpc(101, "skills/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}})
+    assert bad_skills["error"]["code"] == -32022, bad_skills
+    assert "2026-07-28" in bad_skills["error"]["data"]["supported"], bad_skills
+    assert bad_skills["error"]["data"]["requested"] == "1900-01-01", bad_skills
     init = rpc(2, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
     assert init["result"]["protocolVersion"] == "2026-07-28", init
     caps = init["result"]["capabilities"]
@@ -95,6 +106,7 @@ pkgs.testers.runNixOSTest {
         assert bad["error"]["code"] == -32602, (method, params, bad)
         next_id += 1
     info = rpc(next_id, "tools/call", {"name": "server_info", "arguments": {}})["result"]
+    assert info["resultType"] == "complete", info
     assert info.get("isError") is not True, info
     payload = json.loads(info["content"][0]["text"])
     assert "senorvps-environment" in payload["skills"], payload

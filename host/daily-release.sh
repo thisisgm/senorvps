@@ -4,6 +4,8 @@ set -euo pipefail
 
 STATE_DIR=${STATE_DIR:-/s}
 SRC_DIR=${SRC_DIR:-$STATE_DIR/src}
+SCRIPT_DIR=$(dirname -- "$0")
+SCRIPT_DIR=$(cd -- "$SCRIPT_DIR" && pwd)
 URGENT=${URGENT:-false}
 KERNEL=${KERNEL:-latest}
 # Cached builders set TUNED_GCC=true to build with pkgs.vps.gcc.
@@ -40,15 +42,34 @@ mkdir -p "$STATE_DIR/run" "$channel_dir"
 exec 9>"$STATE_DIR/run/daily-release.lock"
 flock -n 9 || { echo "daily release already running" >&2; exit 1; }
 
+latest_file="$channel_dir/latest"
 release_json="$channel_dir/release.json"
+releases_dir="$channel_dir/releases"
 cur=0
-if [ -f "$release_json" ]; then
-  cur=$(jq -r '.version // empty' "$release_json") || { echo "cannot read $release_json" >&2; exit 1; }
-  if [[ ! "$cur" =~ ^[0-9]+$ ]]; then
-    echo "invalid current version in $release_json: $cur" >&2
-    exit 1
+if [ -r "$latest_file" ]; then
+  latest_ver=$(tr -d '[:space:]' < "$latest_file")
+  if [[ "$latest_ver" =~ ^[1-9][0-9]*$ ]] && [ "$latest_ver" -gt "$cur" ]; then
+    cur=$latest_ver
   fi
 fi
+if [ -f "$release_json" ]; then
+  rel_ver=$(jq -r '.version // empty' "$release_json") || { echo "cannot read $release_json" >&2; exit 1; }
+  if [[ ! "$rel_ver" =~ ^[0-9]+$ ]]; then
+    echo "invalid current version in $release_json: $rel_ver" >&2
+    exit 1
+  fi
+  if [ "$rel_ver" -gt "$cur" ]; then
+    cur=$rel_ver
+  fi
+fi
+for path in "$releases_dir"/*.json; do
+  [ -f "$path" ] || continue
+  base=${path##*/}
+  name=${base%.json}
+  if [[ "$name" =~ ^[1-9][0-9]*$ ]] && [ "$name" -gt "$cur" ]; then
+    cur=$name
+  fi
+done
 
 source_hash() {
   {
@@ -87,25 +108,7 @@ fi
   exit 1
 }
 
-releases_dir="$channel_dir/releases"
-mkdir -p "$releases_dir"
-rel_tmp_json="$releases_dir/$next.json.tmp"
-rel_tmp_sig="$releases_dir/$next.json.minisig.tmp"
-latest_tmp="$channel_dir/latest.tmp"
-tmp_json="$channel_dir/release.json.tmp"
-tmp_sig="$channel_dir/release.json.minisig.tmp"
-trap 'rm -f -- "$rel_tmp_json" "$rel_tmp_sig" "$latest_tmp" "$tmp_json" "$tmp_sig"' EXIT
-cp -- "$rel_json" "$rel_tmp_json"
-cp -- "$rel_sig" "$rel_tmp_sig"
-mv -f -- "$rel_tmp_json" "$releases_dir/$next.json"
-mv -f -- "$rel_tmp_sig" "$releases_dir/$next.json.minisig"
-printf '%s\n' "$next" > "$latest_tmp"
-mv -f -- "$latest_tmp" "$channel_dir/latest"
-cp -- "$rel_json" "$tmp_json"
-cp -- "$rel_sig" "$tmp_sig"
-mv -f -- "$tmp_json" "$channel_dir/release.json"
-mv -f -- "$tmp_sig" "$channel_dir/release.json.minisig"
-trap - EXIT
+STATE_DIR="$STATE_DIR" sh "$SCRIPT_DIR/publish.sh" "$next"
 
 if [ -n "$PUBLISH_CMD" ]; then
   bash -eu -o pipefail -c "$PUBLISH_CMD"

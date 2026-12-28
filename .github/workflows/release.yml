@@ -116,18 +116,7 @@ jobs:
       - name: Publish verified manifest to channel
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          mkdir -p "$STATE_DIR/pub/channel/releases"
-          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json" "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json.tmp"
-          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json.minisig" "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json.minisig.tmp"
-          mv -f -- "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json.tmp" "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json"
-          mv -f -- "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json.minisig.tmp" "$STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json.minisig"
-          printf '%s\n' "$RELEASE_VERSION" > "$STATE_DIR/pub/channel/latest.tmp"
-          mv -f -- "$STATE_DIR/pub/channel/latest.tmp" "$STATE_DIR/pub/channel/latest"
-          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json" "$STATE_DIR/pub/channel/release.json.tmp"
-          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json.minisig" "$STATE_DIR/pub/channel/release.json.minisig.tmp"
-          mv -f -- "$STATE_DIR/pub/channel/release.json.tmp" "$STATE_DIR/pub/channel/release.json"
-          mv -f -- "$STATE_DIR/pub/channel/release.json.minisig.tmp" "$STATE_DIR/pub/channel/release.json.minisig"
+        run: STATE_DIR="$STATE_DIR" sh host/publish.sh "$RELEASE_VERSION"
       - name: Upload release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

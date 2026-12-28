@@ -91,10 +91,11 @@ TOOLS = [
 
 
 class RpcError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, data=None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 class ResourceNotFound(RpcError):
@@ -573,6 +574,7 @@ def _text_result(text, is_error=False):
     return {
         "content": [{"type": "text", "text": text}],
         "isError": bool(is_error),
+        "resultType": "complete",
     }
 
 
@@ -636,7 +638,7 @@ def handle_request(message, catalog):
     except RpcError as error:
         if not has_id:
             return None
-        return _error(request_id, error.code, error.message)
+        return _error(request_id, error.code, error.message, error.data)
     except Exception as error:  # Keep server alive on unexpected failures.
         print("senormcp: internal error: %s" % (error,), file=sys.stderr)
         if not has_id:
@@ -659,11 +661,29 @@ def dispatch(method, params, catalog):
             "capabilities": _server_capabilities(),
             "serverInfo": dict(SERVER_INFO),
         }
+    if isinstance(params, dict):
+        meta = params.get("_meta")
+        if isinstance(meta, dict) and "io.modelcontextprotocol/protocolVersion" in meta:
+            req_ver = meta["io.modelcontextprotocol/protocolVersion"]
+            if not isinstance(req_ver, str) or req_ver not in SUPPORTED_PROTOCOLS:
+                raise RpcError(
+                    -32022,
+                    "Unsupported protocol version",
+                    data={
+                        "supported": list(SUPPORTED_PROTOCOLS),
+                        "requested": req_ver,
+                    },
+                )
     if method == "server/discover":
         return {
-            "protocolVersions": list(SUPPORTED_PROTOCOLS),
-            "serverInfo": dict(SERVER_INFO),
+            "resultType": "complete",
+            "supportedVersions": list(SUPPORTED_PROTOCOLS),
             "capabilities": _server_capabilities(),
+            "_meta": {
+                "io.modelcontextprotocol/serverInfo": dict(SERVER_INFO),
+            },
+            "ttlMs": RESOURCE_TTL_MS,
+            "cacheScope": "public",
         }
     if method in ("notifications/initialized", "notifications/cancelled"):
         return {}
@@ -744,11 +764,14 @@ def dispatch(method, params, catalog):
     raise RpcError(-32601, "Method not found")
 
 
-def _error(request_id, code, message):
+def _error(request_id, code, message, data=None):
+    error = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
     return {
         "jsonrpc": "2.0",
         "id": request_id,
-        "error": {"code": code, "message": message},
+        "error": error,
     }
 
 
