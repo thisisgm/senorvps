@@ -171,9 +171,9 @@ let
           name=''${s##*/}
           dst=$d/$name
           if [ -L "$dst" ]; then
-            target=$(readlink -- "$dst")
+            target=$(readlink -- "$dst" 2>/dev/null || true)
             case "$target" in
-              /run/current-system/* | /nix/store/*) ln -sfn -- "$s" "$dst" || echo "agent-home: warning: failed to link $dst" >&2 ;;
+              /run/current-system/sw/share/senorvps/skills/* | /nix/store/*-senormcp-*/share/senorvps/skills/*) ln -sfn -- "$s" "$dst" || echo "agent-home: warning: failed to link $dst" >&2 ;;
             esac
           elif [ ! -e "$dst" ]; then
             ln -s -- "$s" "$dst" || echo "agent-home: warning: failed to link $dst" >&2

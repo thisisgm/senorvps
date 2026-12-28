@@ -87,9 +87,20 @@ fi
   exit 1
 }
 
+releases_dir="$channel_dir/releases"
+mkdir -p "$releases_dir"
+rel_tmp_json="$releases_dir/$next.json.tmp"
+rel_tmp_sig="$releases_dir/$next.json.minisig.tmp"
+latest_tmp="$channel_dir/latest.tmp"
 tmp_json="$channel_dir/release.json.tmp"
 tmp_sig="$channel_dir/release.json.minisig.tmp"
-trap 'rm -f -- "$tmp_json" "$tmp_sig"' EXIT
+trap 'rm -f -- "$rel_tmp_json" "$rel_tmp_sig" "$latest_tmp" "$tmp_json" "$tmp_sig"' EXIT
+cp -- "$rel_json" "$rel_tmp_json"
+cp -- "$rel_sig" "$rel_tmp_sig"
+mv -f -- "$rel_tmp_json" "$releases_dir/$next.json"
+mv -f -- "$rel_tmp_sig" "$releases_dir/$next.json.minisig"
+printf '%s\n' "$next" > "$latest_tmp"
+mv -f -- "$latest_tmp" "$channel_dir/latest"
 cp -- "$rel_json" "$tmp_json"
 cp -- "$rel_sig" "$tmp_sig"
 mv -f -- "$tmp_json" "$channel_dir/release.json"

@@ -17,12 +17,14 @@ except ImportError:
     yaml = None
 
 SUPPORTED_PROTOCOLS = (
+    "2026-07-28",
     "2025-11-25",
     "2025-06-18",
     "2025-03-26",
     "2024-11-05",
 )
-DEFAULT_PROTOCOL = "2025-11-25"
+DEFAULT_PROTOCOL = "2026-07-28"
+SERVER_INFO = {"name": "senormcp", "version": "1.0.0"}
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
@@ -158,15 +160,37 @@ def _yaml_key(key):
     return str(key)
 
 
-def _json_ready(value):
+def _server_capabilities():
+    return {
+        "resources": {},
+        "tools": {},
+        "extensions": {
+            "io.modelcontextprotocol/skills": {
+                "directoryRead": False,
+            }
+        },
+    }
+
+
+def _normalize_yaml_value(value, seen=None):
+    if seen is None:
+        seen = set()
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, dict):
-        return {
-            _yaml_key(key): _json_ready(item) for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_json_ready(item) for item in value]
+    if isinstance(value, (dict, list, tuple)):
+        marker = id(value)
+        if marker in seen:
+            raise ValueError("cyclic YAML frontmatter")
+        seen.add(marker)
+        try:
+            if isinstance(value, dict):
+                return {
+                    _yaml_key(key): _normalize_yaml_value(item, seen)
+                    for key, item in value.items()
+                }
+            return [_normalize_yaml_value(item, seen) for item in value]
+        finally:
+            seen.remove(marker)
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
     return str(value)
@@ -246,14 +270,17 @@ def parse_frontmatter(text):
     if yaml is not None:
         try:
             data = yaml.safe_load(block)
+            if data is None:
+                return {}
+            if not isinstance(data, dict):
+                return None
+            return _normalize_yaml_value(data)
         except (yaml.YAMLError, RecursionError, ValueError):
-            return {}
-        if data is None:
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        return _json_ready(data)
-    return _parse_frontmatter_stdlib(lines, end)
+            return None
+    try:
+        return _parse_frontmatter_stdlib(lines, end)
+    except RecursionError:
+        return None
 
 
 def _mime_type(relpath):
@@ -322,6 +349,7 @@ class Catalog:
     def _load(self):
         if not self.skills_dir or not os.path.isdir(self.skills_dir):
             return
+        root_real = os.path.realpath(self.skills_dir)
         try:
             entries = sorted(os.listdir(self.skills_dir))
         except OSError as error:
@@ -332,19 +360,27 @@ class Catalog:
             )
             return
         for name in entries:
-            skill_dir = os.path.join(self.skills_dir, name)
-            skill_md = os.path.join(skill_dir, "SKILL.md")
-            if not os.path.isdir(skill_dir) or not os.path.isfile(skill_md):
+            entry_path = os.path.join(self.skills_dir, name)
+            skill_real = os.path.realpath(entry_path)
+            if skill_real == root_real or not _within(root_real, skill_real):
+                print(
+                    "senormcp: skipping skill %s: path escapes skills directory"
+                    % name,
+                    file=sys.stderr,
+                )
+                continue
+            skill_md = os.path.join(skill_real, "SKILL.md")
+            if not os.path.isdir(skill_real) or not os.path.isfile(skill_md):
                 continue
             try:
-                files = _skill_files(skill_dir)
+                files = _skill_files(skill_real)
             except (OSError, ValueError) as error:
                 print(
                     "senormcp: skipping skill %s: %s" % (name, error),
                     file=sys.stderr,
                 )
                 continue
-            base = os.path.realpath(skill_dir)
+            base = skill_real
             manifest = []
             file_map = {}
             entry_text = None
@@ -388,10 +424,17 @@ class Catalog:
             entry_uri = SKILL_PREFIX + name + "/SKILL.md"
             if entry_uri not in file_map:
                 continue
+            frontmatter = parse_frontmatter(entry_text)
+            if frontmatter is None:
+                print(
+                    "senormcp: skipping skill %s: invalid frontmatter" % name,
+                    file=sys.stderr,
+                )
+                continue
             skill = {
                 "name": name,
                 "uri": entry_uri,
-                "frontmatter": parse_frontmatter(entry_text),
+                "frontmatter": frontmatter,
                 "resources": manifest,
             }
             skill["_files"] = file_map
@@ -416,7 +459,7 @@ class Catalog:
             raise RpcError(-32602, "Invalid params")
         meta = self.by_uri.get(uri)
         if meta is None:
-            raise ResourceNotFound()
+            raise RpcError(-32602, "Invalid params")
         path = meta["path"]
         if not _within(meta["base"], os.path.realpath(path)):
             raise ResourceNotFound("Resource is outside its skill directory")
@@ -613,16 +656,14 @@ def dispatch(method, params, catalog):
             protocol = DEFAULT_PROTOCOL
         return {
             "protocolVersion": protocol,
-            "capabilities": {
-                "resources": {},
-                "tools": {},
-                "extensions": {
-                    "io.modelcontextprotocol/skills": {
-                        "directoryRead": False,
-                    }
-                },
-            },
-            "serverInfo": {"name": "senormcp", "version": "1.0.0"},
+            "capabilities": _server_capabilities(),
+            "serverInfo": dict(SERVER_INFO),
+        }
+    if method == "server/discover":
+        return {
+            "protocolVersions": list(SUPPORTED_PROTOCOLS),
+            "serverInfo": dict(SERVER_INFO),
+            "capabilities": _server_capabilities(),
         }
     if method in ("notifications/initialized", "notifications/cancelled"):
         return {}
@@ -641,7 +682,7 @@ def dispatch(method, params, catalog):
             raise RpcError(-32602, "Invalid params")
         skill = catalog.by_entry_uri.get(uri)
         if skill is None:
-            raise ResourceNotFound()
+            raise RpcError(-32602, "Invalid params")
         return {
             "resultType": "complete",
             "skill": catalog.public_skill(skill),
@@ -660,23 +701,36 @@ def dispatch(method, params, catalog):
                     "mimeType": meta["mime"],
                 }
             )
-        return {"resources": resources}
+        return {
+            "resultType": "complete",
+            "resources": resources,
+            "ttlMs": RESOURCE_TTL_MS,
+            "cacheScope": "public",
+        }
     if method == "resources/read":
         uri = params.get("uri")
         if not isinstance(uri, str):
             raise RpcError(-32602, "Invalid params")
         mime, text = catalog.read_resource(uri)
         return {
+            "resultType": "complete",
             "contents": [
                 {
                     "uri": uri,
                     "mimeType": mime,
                     "text": text,
                 }
-            ]
+            ],
+            "ttlMs": RESOURCE_TTL_MS,
+            "cacheScope": "public",
         }
     if method == "tools/list":
-        return {"tools": [dict(tool) for tool in TOOLS]}
+        return {
+            "resultType": "complete",
+            "tools": [dict(tool) for tool in TOOLS],
+            "ttlMs": RESOURCE_TTL_MS,
+            "cacheScope": "public",
+        }
     if method == "tools/call":
         name = params.get("name")
         arguments = params.get("arguments", {})

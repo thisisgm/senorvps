@@ -118,10 +118,17 @@ let
 
   update = sh "vps-update" ''
     ${say}
-    C=${lib.escapeShellArg settings.updates.channel}; W=/persist/vps/update; mkdir -p "$W"; cd "$W"; now=$(cat /etc/vps/release)
+    C=${lib.escapeShellArg settings.updates.channel}; W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
     if systemctl is-active -q vps-undo; then say "an earlier update was interrupted: waiting until it is taken back"; exit 0; fi
-    curl -fsS -m 20 -o new.json "$C/release.json"; curl -fsS -m 20 -o new.json.minisig "$C/release.json.minisig"
+    lv=""
+    if lv=$(curl -fsS -m 20 "$C/latest" 2>/dev/null | tr -d '[:space:]') && [[ "$lv" =~ ^[1-9][0-9]*$ ]]; then
+      curl -fsS -m 20 -o new.json "$C/releases/$lv.json"
+      curl -fsS -m 20 -o new.json.minisig "$C/releases/$lv.json.minisig"
+    else
+      curl -fsS -m 20 -o new.json "$C/release.json"
+      curl -fsS -m 20 -o new.json.minisig "$C/release.json.minisig"
+    fi
     minisign -Vqm new.json -P "$(cat /persist/vps/release.pub)" || { say "update refused: release file is not signed by us"; exit 1; }
     v=$(jq -r .version new.json); flake=$(jq -r .source new.json); urgent=$(jq -r '.urgent // false' new.json)
     if [ "$v" -lt "$now" ]; then say "update refused: version $v is older than $now"; exit 1; fi

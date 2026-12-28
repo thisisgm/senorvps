@@ -29,14 +29,14 @@ use-cgroups = true
 system-features = nixos-test uid-range benchmark big-parallel"
 if [ "$(id -u)" -eq 0 ]; then
   NIX_REMOTE=local NIX_CONFIG="$check_config" nix build --no-link "path:$src#checks.x86_64-linux.formatting" "path:$src#checks.x86_64-linux.bad-config" "path:$src#checks.x86_64-linux.behaviour" "path:$src#checks.x86_64-linux.scripts" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
-  gcroots=/nix/var/nix/gcroots
+  ln -sfn "$sys" "/nix/var/nix/gcroots/rel$v"
+  ln -sfn "$src" "/nix/var/nix/gcroots/src$v"
 else
   NIX_CONFIG="$check_config" nix build --no-link "path:$src#checks.x86_64-linux.formatting" "path:$src#checks.x86_64-linux.bad-config" "path:$src#checks.x86_64-linux.behaviour" "path:$src#checks.x86_64-linux.scripts" 2>>"$STATE_DIR/run/rel$v.log" || { tail -15 "$STATE_DIR/run/rel$v.log"; echo "checks failed: not released"; exit 1; }
-  gcroots="$STATE_DIR/run/gcroots"
-  mkdir -p "$gcroots"
+  mkdir -p "$STATE_DIR/run/gcroots"
+  nix-store --add-root "$STATE_DIR/run/gcroots/rel$v" --indirect --realise "$sys" >/dev/null
+  nix-store --add-root "$STATE_DIR/run/gcroots/src$v" --indirect --realise "$src" >/dev/null
 fi
-ln -sfn "$sys" "$gcroots/rel$v"
-ln -sfn "$src" "$gcroots/src$v"
 if ! nix copy --to "file://$STATE_DIR/pub/channel?compression=zstd&compression-level=6&parallel-compression=true&want-mass-query=true&priority=30&secret-key=$STATE_DIR/run/cache.sec" "$sys" "$src" > "$STATE_DIR/run/copy$v.log" 2>&1; then
   tail -10 "$STATE_DIR/run/copy$v.log"
   echo "nix copy failed: not released"

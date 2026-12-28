@@ -63,17 +63,38 @@ pkgs.testers.runNixOSTest {
         out = json.loads(line)
         assert out["id"] == i, out
         return out
-    init = rpc(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
-    assert init["result"]["protocolVersion"] == "2025-11-25", init
+    discover = rpc(1, "server/discover")["result"]
+    assert "2026-07-28" in discover["protocolVersions"], discover
+    dcaps = discover["capabilities"]
+    assert dcaps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"] is False, dcaps
+    init = rpc(2, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    assert init["result"]["protocolVersion"] == "2026-07-28", init
     caps = init["result"]["capabilities"]
     assert "io.modelcontextprotocol/skills" in caps["extensions"], caps
     assert "resources" in caps and "tools" in caps, caps
-    skills = rpc(2, "skills/list")["result"]["skills"]
+    legacy = rpc(3, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    assert legacy["result"]["protocolVersion"] == "2025-11-25", legacy
+    default_init = rpc(4, "initialize", {"capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    assert default_init["result"]["protocolVersion"] == "2026-07-28", default_init
+    listed = rpc(5, "skills/list")["result"]
+    assert listed["resultType"] == "complete" and listed["ttlMs"] == 300000 and listed["cacheScope"] == "public", listed
+    skills = listed["skills"]
     assert len(skills) == 3, skills
+    tools = rpc(6, "tools/list")["result"]
+    assert tools["resultType"] == "complete" and tools["ttlMs"] == 300000 and tools["cacheScope"] == "public", tools
+    resources = rpc(7, "resources/list")["result"]
+    assert resources["resultType"] == "complete" and resources["ttlMs"] == 300000 and resources["cacheScope"] == "public", resources
     uri = "skill://senorvps/senorvps-environment/SKILL.md"
-    text = rpc(3, "resources/read", {"uri": uri})["result"]["contents"][0]["text"]
+    read = rpc(8, "resources/read", {"uri": uri})["result"]
+    assert read["resultType"] == "complete" and read["ttlMs"] == 300000 and read["cacheScope"] == "public", read
+    text = read["contents"][0]["text"]
     assert "name: senorvps-environment" in text, text[:80]
-    info = rpc(4, "tools/call", {"name": "server_info", "arguments": {}})["result"]
+    next_id = 9
+    for method, params in (("skills/get", {"uri": "skill://senorvps/../../etc/passwd"}), ("skills/get", {"uri": "skill://senorvps/missing/SKILL.md"}), ("resources/read", {"uri": "skill://senorvps/../../etc/passwd"}), ("resources/read", {"uri": "skill://senorvps/missing/SKILL.md"}), ("skills/get", {}), ("resources/read", {})):
+        bad = rpc(next_id, method, params)
+        assert bad["error"]["code"] == -32602, (method, params, bad)
+        next_id += 1
+    info = rpc(next_id, "tools/call", {"name": "server_info", "arguments": {}})["result"]
     assert info.get("isError") is not True, info
     payload = json.loads(info["content"][0]["text"])
     assert "senorvps-environment" in payload["skills"], payload
