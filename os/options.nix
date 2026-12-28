@@ -46,6 +46,9 @@ in
     maintenance.t3_retention_days =
       optional types.ints.positive 30
         "Days to keep old provider caches and agent transcripts outside SQLite.";
+    maintenance.provider_cache_max_gb =
+      optional types.ints.positive 10
+        "Maximum gigabytes of disposable provider caches, logs, and old transcripts before oldest items are trimmed.";
 
     release = {
       version = internal types.str "0";

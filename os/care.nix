@@ -236,19 +236,182 @@ let
     exec 9> /run/vps-t3-update.lock; flock -n 9 || { echo "T3 update or maintenance already running"; exit 0; }
     if ! vps-t3-idle; then say "maintenance deferred: T3 active"; exit 0; fi
     days=${toString settings.maintenance.t3_retention_days}
+    cap_bytes=$(( ${toString settings.maintenance.provider_cache_max_gb} * 1024 * 1024 * 1024 ))
     as(){ runuser -u agent -- env -i HOME=/home/agent USER=agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/bash -lc "$1"; }
-    # Drop old logs and provider cache artifacts without touching fresh files
-    if [ -d /home/agent/.t3/userdata/logs ]; then
-      runuser -u agent -- find /home/agent/.t3/userdata/logs -mindepth 1 -maxdepth 1 -mtime +"$days" -exec rm -rf -- {} + || true
-    fi
-    for b in /home/agent/.t3/userdata/providers/*/*/antigravity-acp/brain; do
-      [ -d "$b" ] || continue
-      while IFS= read -r -d "" d; do
+
+    has_recent_entry() {
+      local item=$1
+      [ -n "$(runuser -u agent -- find "$item" -mtime -1 -print -quit 2>/dev/null || true)" ]
+    }
+
+    prune_entries() {
+      local dir=$1 limit=$2 entry
+      [ -d "$dir" ] || return 0
+      while IFS= read -r -d "" entry; do
+        if [ -d "$entry" ] && has_recent_entry "$entry"; then
+          runuser -u agent -- find "$entry" -mindepth 1 -type f -mtime +"$limit" -exec rm -f -- {} + 2>/dev/null || true
+          continue
+        fi
+        runuser -u agent -- rm -rf -- "$entry" 2>/dev/null || true
+      done < <(runuser -u agent -- find "$dir" -mindepth 1 -maxdepth 1 -mtime +"$limit" -print0 2>/dev/null || true)
+      runuser -u agent -- find "$dir" -mindepth 2 -type f -mtime +"$limit" -exec rm -f -- {} + 2>/dev/null || true
+    }
+
+    prune_tree_files() {
+      local dir=$1 limit=$2
+      [ -d "$dir" ] || return 0
+      runuser -u agent -- find "$dir" -mindepth 1 -type f -mtime +"$limit" -exec rm -f -- {} + 2>/dev/null || true
+    }
+
+    cache_bytes() {
+      local total=0 p size
+      for p in \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/{brain,conversations,log,cache,crashes} \
+        /home/agent/.codex/{sessions,archived_sessions,log,tmp,shell_snapshots} \
+        /home/agent/.claude/{debug,file-history,shell-snapshots,todos} \
+        /home/agent/.t3/userdata/{logs,attachments}; do
+        [ -d "$p" ] || continue
+        size=$(runuser -u agent -- du -sb -- "$p" 2>/dev/null | awk '{print $1}') || true
+        case $size in ""|*[!0-9]*) size=0 ;; esac
+        total=$(( total + size ))
+      done
+      printf '%s\n' "$total"
+    }
+
+    disk_free_pct() {
+      local used
+      used=$(df --output=pcent /home/agent 2>/dev/null | tail -1 | tr -dc '0-9') || true
+      case $used in ""|*[!0-9]*) used=100 ;; esac
+      printf '%s\n' "$(( 100 - used ))"
+    }
+
+    watermark_needed() {
+      local free total
+      free=$(disk_free_pct)
+      total=$(cache_bytes)
+      [ "$free" -lt 15 ] || [ "$total" -gt "$cap_bytes" ]
+    }
+
+    reclaim() {
+      local item=$1 size
+      [ -e "$item" ] || return 0
+      size=$(runuser -u agent -- du -sb -- "$item" 2>/dev/null | awk '{print $1}') || true
+      case $size in ""|*[!0-9]*) size=0 ;; esac
+      if runuser -u agent -- rm -rf -- "$item" 2>/dev/null; then
+        reclaimed=$(( reclaimed + size ))
+      fi
+    }
+
+    collect_old_entries() {
+      local d
+      for d in "$@"; do
         [ -d "$d" ] || continue
-        recent=$(runuser -u agent -- find "$d" -mtime -"$days" -print -quit 2>/dev/null || true)
-        if [ -z "$recent" ]; then runuser -u agent -- rm -rf -- "$d" || true; fi
-      done < <(runuser -u agent -- find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +"$days" -print0 2>/dev/null || true)
+        runuser -u agent -- find "$d" -mindepth 1 -maxdepth 1 -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+      done
+    }
+
+    collect_old_tree() {
+      local d
+      for d in "$@"; do
+        [ -d "$d" ] || continue
+        runuser -u agent -- find "$d" -mindepth 1 -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+      done
+    }
+
+    phase1_paths() {
+      collect_old_tree \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/log \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/cache \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/crashes \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/brain/*/.system_generated/steps \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/brain/*/.system_generated/tasks \
+        /home/agent/.codex/log \
+        /home/agent/.codex/tmp \
+        /home/agent/.codex/shell_snapshots \
+        /home/agent/.claude/debug \
+        /home/agent/.claude/shell-snapshots \
+        /home/agent/.claude/todos \
+        /home/agent/.t3/userdata/logs
+    }
+
+    phase2_paths() {
+      local d
+      collect_old_entries \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/conversations \
+        /home/agent/.t3/userdata/providers/*/*/antigravity-acp/brain
+      for d in \
+        /home/agent/.codex/sessions \
+        /home/agent/.codex/archived_sessions \
+        /home/agent/.claude/file-history \
+        /home/agent/.t3/userdata/attachments; do
+        [ -d "$d" ] || continue
+        runuser -u agent -- find "$d" -mindepth 1 -type f -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+      done
+    }
+
+    # Age-based retention: disposable logs and caches after 7 days, inactive sessions after days
+    for acp in /home/agent/.t3/userdata/providers/*/*/antigravity-acp; do
+      [ -d "$acp" ] || continue
+      for d in log crashes cache; do prune_entries "$acp/$d" 7; done
+      for d in "$acp"/brain/*/.system_generated/steps "$acp"/brain/*/.system_generated/tasks; do
+        prune_entries "$d" 7
+      done
+      if [ -d "$acp/conversations" ]; then
+        while IFS= read -r -d "" f; do
+          id=''${f##*/}
+          id=''${id%.pb}
+          runuser -u agent -- rm -f -- "$f" 2>/dev/null || true
+          ann="$acp/annotations/$id"
+          if [ -e "$ann" ] && ! has_recent_entry "$ann"; then
+            runuser -u agent -- rm -rf -- "$ann" 2>/dev/null || true
+          fi
+        done < <(runuser -u agent -- find "$acp/conversations" -mindepth 1 -maxdepth 1 -type f -name '*.pb' -mtime +"$days" -print0 2>/dev/null || true)
+      fi
+      if [ -d "$acp/brain" ]; then
+        while IFS= read -r -d "" d; do
+          recent=$(runuser -u agent -- find "$d" -type f -mtime -"$days" -print -quit 2>/dev/null || true)
+          if [ -z "$recent" ]; then runuser -u agent -- rm -rf -- "$d" 2>/dev/null || true; fi
+        done < <(runuser -u agent -- find "$acp/brain" -mindepth 1 -maxdepth 1 -type d -mtime +"$days" -print0 2>/dev/null || true)
+      fi
     done
+
+    for d in log tmp shell_snapshots; do prune_entries "/home/agent/.codex/$d" 7; done
+    for d in sessions archived_sessions; do prune_tree_files "/home/agent/.codex/$d" "$days"; done
+    if [ -d /home/agent/.codex/sessions ]; then
+      runuser -u agent -- find /home/agent/.codex/sessions -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    fi
+
+    for d in debug shell-snapshots todos; do prune_entries "/home/agent/.claude/$d" 7; done
+    prune_tree_files /home/agent/.claude/file-history "$days"
+    if [ -d /home/agent/.claude/projects ]; then
+      runuser -u agent -- find /home/agent/.claude/projects -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -mtime +"$days" -exec rm -f -- {} + 2>/dev/null || true
+    fi
+
+    log_days=14
+    if [ "$days" -lt "$log_days" ]; then log_days=$days; fi
+    prune_entries /home/agent/.t3/userdata/logs "$log_days"
+    prune_entries /home/agent/.t3/userdata/attachments "$days"
+
+    # Hard disk-pressure watermark: trim oldest disposable items, never anything changed in 24 hours
+    if watermark_needed; then
+      start_free=$(disk_free_pct)
+      start_total=$(cache_bytes)
+      reclaimed=0
+      while IFS= read -r -d "" entry; do
+        if ! watermark_needed; then break; fi
+        item=''${entry#* }
+        if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
+        reclaim "$item"
+      done < <(phase1_paths | sort -z -n)
+      while IFS= read -r -d "" entry; do
+        if ! watermark_needed; then break; fi
+        item=''${entry#* }
+        if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
+        reclaim "$item"
+      done < <(phase2_paths | sort -z -n)
+      say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $(disk_free_pct)%, provider cache $start_total to $(cache_bytes) bytes)"
+    fi
+
     db=/home/agent/.t3/userdata/statev2.sqlite
     size=$(stat -c %s "$db" 2>/dev/null || echo 0); need=$(( size * 3 / 2 + 2147483648 ))
     avail=$(df --output=avail -B1 /home/agent 2>/dev/null | tail -1 | tr -dc '0-9')
@@ -453,6 +616,16 @@ in
       "/home/*/.npm"
       "/home/*/.local/share/pnpm/store"
       "/home/*/.local/share/containers/storage/overlay*"
+      "/home/*/.t3/userdata/logs"
+      "/home/*/.t3/userdata/server-browser"
+      "/home/*/.t3/userdata/providers/*/*/antigravity-acp/log"
+      "/home/*/.t3/userdata/providers/*/*/antigravity-acp/cache"
+      "/home/*/.t3/userdata/providers/*/*/antigravity-acp/crashes"
+      "/home/*/.t3/userdata/providers/*/*/antigravity-acp/brain/*/.system_generated/steps"
+      "/home/*/.t3/userdata/providers/*/*/antigravity-acp/brain/*/.system_generated/tasks"
+      "/home/*/.codex/log"
+      "/home/*/.codex/tmp"
+      "/home/*/.claude/debug"
     ];
     extraBackupArgs = [ "--exclude-if-present .rustc_info.json" ];
     pruneOpts = [
@@ -469,7 +642,7 @@ in
         fi
         # A database copied while in use can be broken: take a consistent copy first
         # Runs as the agent: these files belong to the agent and must never be opened with root power
-        runuser -u agent -- env -i HOME=/home/agent ${lib.getExe copyDatabases}''
+        runuser -u agent -- env -i HOME=/home/agent "${lib.getExe copyDatabases}"''
     );
     backupCleanupCommand = lib.getExe (
       sh "vps-backup-report" ''
