@@ -222,6 +222,16 @@ let
         test -s "$tmp/answer.h.gch"
 
         run_clean "$out/bin/gcc" -fPIC -c "$tmp/hello.c" -o "$tmp/hello.o"
+        run_clean "$out/bin/gcc" -Xlinker "$tmp/hello.o" -o "$tmp/gcc-xlinker"
+        ${rawBinutils}/bin/readelf -l "$tmp/gcc-xlinker" | ${pkgs.gnugrep}/bin/grep -Fq "Requesting program interpreter: ${dynamicLinker}]"
+        run_clean "$out/bin/gcc" -### -Xlinker "$tmp/hello.o" 2> "$tmp/gcc-xlinker.log"
+        ${pkgs.gnugrep}/bin/grep -Fq -- "--dynamic-linker=${dynamicLinker}" "$tmp/gcc-xlinker.log"
+        run_clean "$out/bin/gcc" -### --static "$tmp/hello.o" 2> "$tmp/gcc-static.log"
+        ${pkgs.gnugrep}/bin/grep -Fq -- '-static' "$tmp/gcc-static.log"
+        if ${pkgs.gnugrep}/bin/grep -Fq -- "--dynamic-linker=${dynamicLinker}" "$tmp/gcc-static.log"; then
+          echo "cc-front: --static bypassed the compiler wrapper" >&2
+          exit 1
+        fi
         for flag in -v -V; do
           run_clean "$out/bin/ld" "$flag" "$tmp/hello.o" -lc -e main -o "$tmp/ld-hello"
           ${rawBinutils}/bin/readelf -l "$tmp/ld-hello" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"

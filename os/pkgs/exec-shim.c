@@ -1,4 +1,5 @@
 // Compiled exec shims for the agent's common commands, avoiding a shell on every call.
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,12 +28,26 @@ static int is_self(const char *path) {
 static int is_python_shim(const char *path, const char *home) {
   struct stat target;
   if (stat(path, &target) != 0) return 0;
-  if (same_file(&target, "/proc/self/exe")) return 1;
+  if (same_file(&target, "/proc/self/exe") ||
+      same_file(&target, "/run/current-system/sw/bin/python") ||
+      same_file(&target, "/run/current-system/sw/bin/python3"))
+    return 1;
   char shim[strlen(home) + sizeof("/.local/bin/python3")];
   snprintf(shim, sizeof shim, "%s/.local/bin/python", home);
   if (same_file(&target, shim)) return 1;
   snprintf(shim, sizeof shim, "%s/.local/bin/python3", home);
-  return same_file(&target, shim);
+  if (same_file(&target, shim)) return 1;
+
+  char sibling[PATH_MAX + sizeof("python3")];
+  ssize_t len = readlink("/proc/self/exe", sibling, PATH_MAX);
+  if (len < 0 || len == PATH_MAX) return 0;
+  sibling[len] = '\0';
+  char *name = strrchr(sibling, '/');
+  if (!name) return 0;
+  strcpy(name + 1, "python");
+  if (same_file(&target, sibling)) return 1;
+  strcpy(name + 1, "python3");
+  return same_file(&target, sibling);
 }
 
 int main(int argc, char **argv) {

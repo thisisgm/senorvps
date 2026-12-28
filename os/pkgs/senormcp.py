@@ -41,6 +41,7 @@ SUPPORTED_PROTOCOLS = (
     "2024-11-05",
 )
 _REQUEST_LOGGING_PROTOCOL = "2026-07-28"
+_LEGACY_HANDSHAKE_PROTOCOL = "2025-11-25"
 DEFAULT_PROTOCOL = _REQUEST_LOGGING_PROTOCOL
 SERVER_INFO = {"name": "senormcp", "version": "1.0.0"}
 SERVER_INSTRUCTIONS = (
@@ -1807,7 +1808,7 @@ def handle_request(message, catalog, session):
     try:
         effective_protocol = _request_protocol(params, session)
         meta = params.get("_meta")
-        modern_request = not session.legacy_logging and effective_protocol == _REQUEST_LOGGING_PROTOCOL
+        modern_request = effective_protocol == _REQUEST_LOGGING_PROTOCOL
         if method != "initialize" and modern_request:
             if (
                 not isinstance(meta, dict)
@@ -1846,11 +1847,11 @@ def handle_request(message, catalog, session):
 
 def dispatch(method, params, catalog, session, effective_protocol):
     if method == "initialize":
-        protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
+        protocol = params.get("protocolVersion", _LEGACY_HANDSHAKE_PROTOCOL)
         if not isinstance(protocol, str):
             raise RpcError(-32602, "Invalid params")
-        if protocol not in SUPPORTED_PROTOCOLS:
-            protocol = DEFAULT_PROTOCOL
+        if protocol not in SUPPORTED_PROTOCOLS or protocol == _REQUEST_LOGGING_PROTOCOL:
+            protocol = _LEGACY_HANDSHAKE_PROTOCOL
         incidents = session.initialize(protocol)
         return {
             "protocolVersion": protocol,
@@ -1877,7 +1878,7 @@ def dispatch(method, params, catalog, session, effective_protocol):
             raise RpcError(-32601, "Method not found")
         return {}
     if method == "logging/setLevel":
-        if not session.legacy_logging:
+        if not session.legacy_logging or effective_protocol == _REQUEST_LOGGING_PROTOCOL:
             raise RpcError(-32601, "Method not found")
         level = params.get("level")
         if level not in _LOG_LEVELS:

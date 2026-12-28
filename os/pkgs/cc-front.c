@@ -81,6 +81,7 @@ static int wrapper_env_polluted(void) {
 static int dangerous_arg(const char *a) {
   if (strncmp(a, "-B", 2) == 0) return 1;
   if (strncmp(a, "-static", 7) == 0) return 1;
+  if (strcmp(a, "--static") == 0) return 1;
   if (strncmp(a, "-nostdlib", 9) == 0) return 1;
   if (strncmp(a, "-nostdinc", 9) == 0) return 1;
   return a[0] == '@';
@@ -139,6 +140,7 @@ static int compile_only(int argc, char **argv) {
       continue;
     }
     if (value_option(a)) {
+      if (strcmp(a, "-Xlinker") == 0) input = 1;
       if (i + 1 < argc) i++;
       continue;
     }

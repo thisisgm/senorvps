@@ -55,6 +55,7 @@ stdenvNoCC.mkDerivation {
     script_path = sys.argv[3]
     protocol_meta = "io.modelcontextprotocol/protocolVersion"
     capabilities_meta = "io.modelcontextprotocol/clientCapabilities"
+    log_level = "io.modelcontextprotocol/logLevel"
     modern_meta = {protocol_meta: "2026-07-28", capabilities_meta: {}}
     legacy_protocol = {"protocolVersion": "2025-11-25"}
 
@@ -279,7 +280,7 @@ stdenvNoCC.mkDerivation {
             "clientInfo": {"name": "senormcp-check", "version": "1"},
         },
     )
-    assert init["result"]["protocolVersion"] == "2026-07-28", init
+    assert init["result"]["protocolVersion"] == "2025-11-25", init
     assert init["result"]["serverInfo"] == {
         "name": "senormcp",
         "version": "1.0.0",
@@ -331,6 +332,15 @@ stdenvNoCC.mkDerivation {
     assert legacy_init["result"]["protocolVersion"] == "2025-11-25", legacy_init
     assert legacy_init["result"]["capabilities"]["logging"] == {}, legacy_init
     assert rpc("ping", modern=False)["result"] == {}
+    for invalid_meta in (
+        {protocol_meta: "2026-07-28"},
+        {**modern_meta, capabilities_meta: []},
+        {**modern_meta, log_level: 123},
+    ):
+        reply = rpc("tools/list", {"_meta": invalid_meta})
+        assert reply["error"]["code"] == -32602, reply
+    reply = rpc("logging/setLevel", {"level": "warning"})
+    assert reply["error"]["code"] == -32601, reply
     no_version_init = rpc(
         "initialize",
         {
@@ -338,7 +348,7 @@ stdenvNoCC.mkDerivation {
             "clientInfo": {"name": "senormcp-check", "version": "1"},
         },
     )
-    assert no_version_init["result"]["protocolVersion"] == "2026-07-28", no_version_init
+    assert no_version_init["result"]["protocolVersion"] == "2025-11-25", no_version_init
     bogus_init = rpc(
         "initialize",
         {
@@ -347,7 +357,7 @@ stdenvNoCC.mkDerivation {
             "clientInfo": {"name": "senormcp-check", "version": "1"},
         },
     )
-    assert bogus_init["result"]["protocolVersion"] == "2026-07-28", bogus_init
+    assert bogus_init["result"]["protocolVersion"] == "2025-11-25", bogus_init
     bad_meta_init = rpc(
         "initialize",
         {
@@ -602,11 +612,9 @@ stdenvNoCC.mkDerivation {
             SENORVPS_FLEET_CONFIG=os.devnull, SENORVPS_DISK_WARN_GB="0.000001",
         )
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
-        log_level = "io.modelcontextprotocol/logLevel"
         with incident_session(env) as (call, read, quiet, send_request):
-            init = call("initialize")["result"]
-            assert init["protocolVersion"] == "2026-07-28", init
-            assert init["capabilities"]["logging"] == {}, init
+            discovery = call("server/discover")["result"]
+            assert discovery["capabilities"]["logging"] == {}, discovery
             if os.uname().machine == "aarch64":
                 suffix = (
                     " apt table installs and auto-installed Chromium are x86_64-only for now. "
@@ -615,7 +623,7 @@ stdenvNoCC.mkDerivation {
             else:
                 suffix = " Use apt-get install for table packages."
             healthy = senormcp.SERVER_INSTRUCTIONS + suffix
-            assert init["instructions"] == healthy, init
+            assert discovery["instructions"] == healthy, discovery
             assert incident_tool(call, "server_info")["incidents"] == []
             assert call("logging/setLevel", {"level": "warning"})["error"]["code"] == -32601
             atomic_text(events, "oom_kill 2\noom_group_kill 1\n")
@@ -655,9 +663,13 @@ stdenvNoCC.mkDerivation {
             atomic_text(events, "oom_kill 5\noom_group_kill 3\n")
             oom = incident_notice(read, "oom_kill")
             assert oom["delta"] == 1 and oom["total_since_boot"] == 5, oom
-            assert call("initialize")["result"]["instructions"] == healthy
-            atomic_text(events, "oom_kill 6\noom_group_kill 3\n")
+            init = call("initialize")["result"]
+            assert init["protocolVersion"] == "2025-11-25", init
+            assert init["instructions"] == healthy, init
             quiet()
+            atomic_text(events, "oom_kill 6\noom_group_kill 3\n")
+            oom = incident_notice(read, "oom_kill")
+            assert oom["delta"] == 1 and oom["total_since_boot"] == 6, oom
 
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
         atomic_text(journal, "")
@@ -1161,7 +1173,7 @@ stdenvNoCC.mkDerivation {
         assert trpc("resources/read", good_uri, modern=False)["error"]["code"] == -32002
         good_resource.unlink()
         assert trpc("resources/read", good_uri, modern=False)["error"]["code"] == -32002
-        assert trpc("initialize")["result"]["protocolVersion"] == "2026-07-28"
+        assert trpc("initialize")["result"]["protocolVersion"] == "2025-11-25"
         assert trpc("resources/read", good_uri)["error"]["code"] == -32602
         tproc.stdin.close()
         tcode = tproc.wait(timeout=10)
