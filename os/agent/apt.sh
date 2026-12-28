@@ -78,7 +78,7 @@ make_dirs() { # <file list or empty> <relative directory>
 }
 
 unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
-  local t pkg=${3:-} auto=0 d rel src dst list="" dest copy parent canon_dest lt lt_canon
+  local t pkg=${3:-} auto=0 d rel src dst list="" dest copy parent canon_dest lt lt_raw lt_base lt_parent lt_canon
   local -A seen_dest=()
   t=$(mktemp -d) || return 1
   if ! dpkg-deb -x "$1" "$t"; then chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
@@ -103,7 +103,19 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
       canon_dest=${parent%/}/${dst##*/}
       if [ -L "$src" ]; then
         lt=$(readlink "$src") || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
-        if [[ "$lt" == /* ]]; then lt_canon=$(realpath -m -- "$lt"); else lt_canon=$(realpath -m -- "$parent/$lt"); fi
+        case $lt in
+          /*) lt_raw=$lt ;;
+          *) lt_raw="$parent/$lt" ;;
+        esac
+        while [ "$lt_raw" != / ] && [ "${lt_raw%/}" != "$lt_raw" ]; do lt_raw=${lt_raw%/}; done
+        lt_base=$(basename -- "$lt_raw")
+        case $lt_base in
+          / | . | ..) lt_canon=$(realpath -m -- "$lt_raw") ;;
+          *)
+            lt_parent=$(realpath -m -- "$(dirname -- "$lt_raw")")
+            lt_canon="${lt_parent%/}/$lt_base"
+            ;;
+        esac
         if [ "$lt_canon" = "$canon_dest" ]; then continue; fi
       fi
       if [ -n "${seen_dest[$canon_dest]:-}" ]; then continue; fi
