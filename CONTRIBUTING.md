@@ -68,8 +68,10 @@ shellcheck -s bash -S warning os/agent/*.sh
 
 Run these on the build or test server, not on a normal machine:
 
-- `host/newest.sh` writes `os/pkgs/newest.json`, pinning the newest official programs and their checksums.
+- `host/newest.sh --write os/pkgs/newest.json` writes `os/pkgs/newest.json`, pinning the newest official programs and their checksums.
 - `host/release.sh <version> <break> <urgent> [kernel] [tuned_gcc]` copies `flake.nix`, `flake.lock`, `server.toml` and `os/`, sets `os/release.nix`, builds the system, runs the flake checks and writes the signed release to the channel. The optional fifth argument `tuned_gcc` is `true` or `false` (default `false`).
+- `host/daily-release.sh` runs the next numbered release from `STATE_DIR` and `SRC_DIR`, skips unchanged sources, atomically updates `pub/channel/release.json` and its signature, then runs `PUBLISH_CMD` if set.
+- `.github/workflows/daily-update.yml` updates flake inputs and pinned tools daily and opens a pull request. `.github/workflows/release.yml` dispatches a signed release (with a `dry_run` input) and syncs it through `CHANNEL_SYNC_CMD` in the protected `release` environment.
 - `host/pack.sh` builds the first-install archive and the installer with its checksum, key and disk space requirement filled in.
 - `host/publish.sh <version>` makes a release the newest one in the channel.
 - `apt-tables/tables.sh <folder>` regenerates `os/tables/` from Ubuntu's `Contents-amd64` and `Packages` lists.

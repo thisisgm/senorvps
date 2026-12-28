@@ -52,7 +52,7 @@ get() {
 get_git() {
   local version url sha
   version=$(
-    git ls-remote --tags --refs https://github.com/git/git.git 'refs/tags/v2.*' |
+    git ls-remote --tags --refs https://github.com/git/git.git 'refs/tags/v[0-9].*' |
       sed 's|.*refs/tags/v||' |
       grep -E '^[0-9]+(\.[0-9]+)+$' |
       sort -V |
@@ -62,7 +62,7 @@ get_git() {
   url="https://mirrors.edge.kernel.org/pub/software/scm/git/git-${version}.tar.xz"
   sha=$(
     curl -fsSL https://mirrors.edge.kernel.org/pub/software/scm/git/sha256sums.asc |
-      awk -v f="git-${version}.tar.xz" '$2 == f { print $1; exit }'
+      awk -v f="git-${version}.tar.xz" '$2 == f { print $1 }'
   ) || { echo "failed to fetch checksum for git" >&2; return 1; }
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid checksum for git" >&2; return 1; }
   jq -cn --arg n git --arg v "$version" --arg u "$url" --arg h "$sha" '{($n): {version: $v, url: $u, sha256: $h}}'

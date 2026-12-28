@@ -59,12 +59,12 @@ Measured on the same Hetzner CPX32 test server in the agent mount namespace, wit
 | Work | This system | t3OS | |
 |---|---|---|---|
 | One small C file, `gcc -O2 a.c -o a` | 67 ms median, min 57 ms | 71 to 73 ms | faster |
-| Whole C project (Lua, 35 files) | 3343 ms median, min 3122 ms | 3106 to 3167 ms | same within cloud vCPU noise |
+| Whole C project (Lua, 35 files) | 3343 ms median, min 3122 ms | 3106 to 3167 ms | about 6 to 8% slower |
 
 - One small file: 5-run median 67 ms, min 57 ms; 30-run hyperfine mean 66.7 ms, min 53.9 ms. Down from usual Nix 102 ms and
   Release 26 97 ms.
 - Whole C project (`make -j4 a MYCFLAGS=-DLUA_USE_POSIX`): 5 runs 3189, 3122, 3590, 3345, 3343 ms, median 3343 ms, min 3122 ms.
-  Down 17% from usual Nix 4041 ms, matching t3OS within cloud vCPU noise.
+  Down 17% from usual Nix 4041 ms, about 6 to 8% slower than t3OS (3106 to 3167 ms), with fastest runs at 3122 ms.
 
 ### Agent shell and text tools
 

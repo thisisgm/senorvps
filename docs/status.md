@@ -32,8 +32,7 @@ Releases 22 to 28 were then live-proven on the Hetzner CPX32 test server:
 ## Performance and batteries
 Release 27 live benchmarks on the Hetzner CPX32 test server:
 - One small C file: 67 ms median, min 57 ms (30-run mean 66.7 ms, min 53.9 ms), faster than t3OS (71 to 73 ms).
-- Whole C project (Lua, 35 files): 3343 ms median, min 3122 ms, down 17% from usual Nix 4041 ms, matching t3OS (3106 to 3167 ms) within cloud
-  vCPU noise.
+- Whole C project (Lua, 35 files): 3343 ms median, min 3122 ms, down 17% from usual Nix 4041 ms, about 6 to 8% slower than t3OS (3106 to 3167 ms), with fastest runs at 3122 ms.
 - Agent shell and text tools: `bash` 4.2 ms mean, `sed` 2.5 ms, `grep` 2.9 ms, `awk` 2.7 ms, Python 23.4 ms (matching t3OS 24 ms), Node 43.0 ms
   (faster than t3OS 54 ms). `strace` confirmed `gconv-modules.cache` with 0 opens of `gconv-modules-extra.conf`.
 - Full server battery: security 21 of 21 (16 blocked, 5 works); containers 21 of 21 (20 start plus restart/session persistence check); agent tasks
@@ -50,5 +49,5 @@ Release 27 live benchmarks on the Hetzner CPX32 test server:
 4. Full restore on a fresh server and ARM64 support.
 
 ## Not better than t3OS yet
-Bash start (4.2 ms against 3 ms) and `npm ci` slightly. C compiling is now faster on one small file and within cloud vCPU noise on the whole Lua
+Bash start (4.2 ms against 3 ms) and `npm ci` slightly. C compiling is faster on one small file but about 6 to 8% slower on the whole Lua
 project (see `comparison.md`).

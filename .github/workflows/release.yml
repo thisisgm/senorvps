@@ -25,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      dry_run:
+        description: Build and verify without syncing the channel
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -32,8 +37,10 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: release
     env:
-      STAGE: ${{ github.workspace }}/release-staging
+      STATE_DIR: ${{ github.workspace }}/release-staging
+      SRC_DIR: ${{ github.workspace }}/release-staging/src
     steps:
       - name: Check required secrets
         env:
@@ -42,7 +49,13 @@ jobs:
         run: |
           [ -n "$RELEASE_MINISIGN_KEY" ] || { echo "Missing required secret: RELEASE_MINISIGN_KEY" >&2; exit 1; }
           [ -n "$CACHE_SECRET_KEY" ] || { echo "Missing required secret: CACHE_SECRET_KEY" >&2; exit 1; }
-      - uses: actions/checkout@v6
+      - name: Check release channel sync
+        if: ${{ !inputs.dry_run }}
+        env:
+          CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
+        run: |
+          [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required repository variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install ShellCheck and minisign
         run: |
           missing=()
@@ -56,7 +69,7 @@ jobs:
         run: |
           find host tests apt-tables -name '*.sh' -exec shellcheck -S warning {} +
           shellcheck -s bash -S warning os/agent/*.sh
-      - uses: NixOS/nix-installer-action@v1
+      - uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1
         with:
           extra-conf: |
             experimental-features = nix-command flakes auto-allocate-uids cgroups
@@ -71,56 +84,64 @@ jobs:
           sudo systemctl restart nix-daemon.service
       - name: Check formatting
         run: nix fmt -- --ci
-      - name: Stage /s workspace
+      - name: Stage workspace
         run: |
-          mkdir -p "$STAGE/src" "$STAGE/run" "$STAGE/rel" "$STAGE/pub/channel"
-          git archive HEAD | tar -x -C "$STAGE/src"
-          if [ -e /s ] || [ -L /s ]; then
-            sudo rm -rf -- /s
-          fi
-          sudo ln -s "$STAGE" /s
+          mkdir -p "$SRC_DIR" "$STATE_DIR/run" "$STATE_DIR/rel" "$STATE_DIR/pub/channel"
+          git archive HEAD | tar -x -C "$SRC_DIR"
       - name: Write release secrets
         env:
           RELEASE_MINISIGN_KEY: ${{ secrets.RELEASE_MINISIGN_KEY }}
           CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
         run: |
           umask 077
-          printf '%s' "$RELEASE_MINISIGN_KEY" > "$STAGE/run/minisign.key"
-          printf '%s' "$CACHE_SECRET_KEY" > "$STAGE/run/cache.sec"
-          chmod 600 "$STAGE/run/minisign.key" "$STAGE/run/cache.sec"
-          minisign -R -s "$STAGE/run/minisign.key" -p "$STAGE/run/minisign.pub" >/dev/null
+          printf '%s' "$RELEASE_MINISIGN_KEY" > "$STATE_DIR/run/minisign.key"
+          printf '%s' "$CACHE_SECRET_KEY" > "$STATE_DIR/run/cache.sec"
+          chmod 600 "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/cache.sec"
+          minisign -R -s "$STATE_DIR/run/minisign.key" -p "$STATE_DIR/run/minisign.pub" >/dev/null
       - name: Publish signed release
         env:
+          STATE_DIR: ${{ github.workspace }}/release-staging
+          SRC_DIR: ${{ github.workspace }}/release-staging/src
           RELEASE_VERSION: ${{ inputs.version }}
           URGENT: ${{ inputs.urgent }}
           KERNEL: ${{ inputs.kernel }}
           TUNED_GCC: ${{ inputs.tuned_gcc }}
         run: bash host/release.sh "$RELEASE_VERSION" "" "$URGENT" "$KERNEL" "$TUNED_GCC"
+      - name: Delete signing keys
+        run: rm -f -- "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/cache.sec"
       - name: Verify release signature
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-        run: minisign -Vqm "/s/rel/$RELEASE_VERSION.json" -P "$(cat /s/pub/release.pub)" -x "/s/rel/$RELEASE_VERSION.json.minisig"
+        run: minisign -Vqm "$STATE_DIR/rel/$RELEASE_VERSION.json" -P "$(cat "$STATE_DIR/pub/release.pub")" -x "$STATE_DIR/rel/$RELEASE_VERSION.json.minisig"
+      - name: Publish verified manifest to channel
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json" "$STATE_DIR/pub/channel/release.json.tmp"
+          cp -- "$STATE_DIR/rel/$RELEASE_VERSION.json.minisig" "$STATE_DIR/pub/channel/release.json.minisig.tmp"
+          mv -f -- "$STATE_DIR/pub/channel/release.json.tmp" "$STATE_DIR/pub/channel/release.json"
+          mv -f -- "$STATE_DIR/pub/channel/release.json.minisig.tmp" "$STATE_DIR/pub/channel/release.json.minisig"
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ inputs.version }}
           path: |
             release-staging/rel/${{ inputs.version }}.json
             release-staging/rel/${{ inputs.version }}.json.minisig
+      # CHANNEL_SYNC_CMD receives the cache in STATE_DIR/pub/channel and the verified manifests at
+      # STATE_DIR/rel/$RELEASE_VERSION.json{,.minisig} and STATE_DIR/pub/channel/release.json{,.minisig}.
+      # Sync cache objects first and manifests last, and never pass --delete to a single-release staging dir.
       - name: Sync release channel
+        if: ${{ !inputs.dry_run }}
         env:
           CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
+          CHANNEL_SYNC_SECRET: ${{ secrets.CHANNEL_SYNC_SECRET }}
           RELEASE_VERSION: ${{ inputs.version }}
-          STATE_DIR: /s
         run: |
-          if [ -n "$CHANNEL_SYNC_CMD" ]; then
-            bash -eu -o pipefail -c "$CHANNEL_SYNC_CMD"
-          fi
+          [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required repository variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
+          bash -eu -o pipefail -c "$CHANNEL_SYNC_CMD"
       - name: Clean up secrets and staging
         if: always()
         run: |
-          rm -f -- "$STAGE/run/minisign.key" "$STAGE/run/minisign.pub" "$STAGE/run/cache.sec"
-          if [ -L /s ]; then
-            sudo rm -f -- /s
-          fi
-          rm -rf -- "$STAGE"
+          rm -f -- "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/minisign.pub" "$STATE_DIR/run/cache.sec"
+          rm -rf -- "$STATE_DIR"
