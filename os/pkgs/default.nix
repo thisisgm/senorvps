@@ -230,7 +230,13 @@ let
 in
 programs
 // {
-  inherit glibcWithGconvCache fastAgentCore homeShim podmanFront ccFront;
+  inherit
+    glibcWithGconvCache
+    fastAgentCore
+    homeShim
+    podmanFront
+    ccFront
+    ;
   blood = callPackage ./blood.nix { };
   screens = callPackage ./screens.nix { };
   agent-browser = callPackage ./agent-browser.nix { };
