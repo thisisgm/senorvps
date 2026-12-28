@@ -1,4 +1,5 @@
-mkdir -p /tmp/m && cd /tmp/m
+#!/bin/bash
+mkdir -p /tmp/m && cd /tmp/m || exit
 printf '#include <stdio.h>\nint v=3;int main(){printf("%%d\\n",v);return 0;}\n' > a.c; printf 'int f(){return 1;}\nint g(){return 2;}\n' > l.c; printf 'V1{global:f;local:*;};' > v.map
 printf 'SECTIONS{ . = 0x10000; .text : { *(.text*) } .data : { *(.data*) } .bss : { *(.bss*) } }' > t.ld; printf 'void _start(void){for(;;);}\n' > k.c
 gcc -c l.c -o l.o

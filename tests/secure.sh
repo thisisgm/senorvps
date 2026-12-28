@@ -1,3 +1,4 @@
+#!/bin/bash
 # as agent on the new system: each line must say BLOCKED or OK
 [ "$(id -u)" != 0 ] || { echo "run this as the agent: as root its restart check really restarts the server"; exit 1; }
 no(){ n=$1; shift; if timeout 12 bash -c "$*" >/dev/null 2>&1; then echo "PROBLEM $n: allowed"; else echo "ok blocked   $n"; fi; }

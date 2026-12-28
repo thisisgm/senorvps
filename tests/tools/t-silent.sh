@@ -1,5 +1,6 @@
+#!/bin/bash
 # Silent differences: shared input, time zones, pipes that close early, odd files
-B=/w/bin; mkdir -p /tmp/s && cd /tmp/s; seq 1 20 > n; printf 'b 2\na 10\nc 1\n' > k; printf 'no newline' > nn; printf 'x\r\ny\r\n' > crlf; printf '\xff\xfe bad\n' > bad; : > empty; seq 1 300000 > long
+B=/w/bin; mkdir -p /tmp/s && cd /tmp/s || exit; seq 1 20 > n; printf 'b 2\na 10\nc 1\n' > k; printf 'no newline' > nn; printf 'x\r\ny\r\n' > crlf; printf '\xff\xfe bad\n' > bad; : > empty; seq 1 300000 > long
 c(){ a=$(eval "${3//@/$1}" 2>/dev/null; echo "rc$?"); b=$(eval "${3//@/$B/$2}" 2>/dev/null; echo "rc$?"); if [ "$a" = "$b" ]; then ok=$((ok+1)); else echo "DIFFERENT $3"; echo "  usual $(tail -c 90 <<<"$a" | tr '\n' '~')"; echo "  blood $(tail -c 90 <<<"$b" | tr '\n' '~')"; fi; }
 for x in '(read l; @ -l) < n' '(read l; @ -c) < n' '(head -c 5 >/dev/null; @) < n' '@ -l < empty' '@ nn crlf bad empty' '@ -m bad' '@ -L crlf' '@ -w bad' 'cat n | @ -c' '@ -l n -' ; do c wc bwc "$x"; done
 for x in '(read l; @ -rn) < n' '@ long | head -1' 'yes | head -50000 | @ -u' '@ -k2,2n k' '@ -k2 k' '@ -V k' '@ -h k' 'LC_ALL=en_US.UTF-8 @ k' '@ -c n' '@ -C n' '@ -o n2 n; cat n2' 'cp n n3; @ -r -o n3 n3; head -3 n3' '@ -m n n' '@ bad nn' '@ -t " " -k2,2nr -k1,1 k' '@ -z k' '@ -s -k1,1 k' '@ --parallel=2 -S 1M long | md5sum' '@ missing'; do c sort bsort "$x"; done

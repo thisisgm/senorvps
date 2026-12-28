@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every tool that t3OS names, looked up and run from each place an agent starts programs. Prints only what fails.
-tools=$(cat "$1"); n=0
+tools=$(cat "$1")
 probe='for c in $0; do command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done'
 show(){ printf '%-22s missing: %s\n' "$1" "$2"; }
 show 'bash -c (Claude)'  "$(bash -c "$probe" "$tools")"

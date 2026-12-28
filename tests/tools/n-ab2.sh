@@ -1,3 +1,4 @@
+#!/bin/bash
 export HOME=/root; A=$(nix build --impure --no-link --print-out-paths -f /t/parts.nix agent-browser 2>/dev/null)/bin/agent-browser
 C=$(nix build --inputs-from path:/t/os --no-link --print-out-paths nixpkgs#chromium 2>/dev/null | head -1)/bin/chromium
 export A C AGENT_BROWSER_EXECUTABLE_PATH=$C AGENT_BROWSER_IDLE_TIMEOUT_MS=15000 AGENT_BROWSER_ARGS="--no-sandbox,--disable-dev-shm-usage"

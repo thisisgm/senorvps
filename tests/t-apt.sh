@@ -1,3 +1,4 @@
+#!/bin/bash
 # apt as agents use it. Each package must be usable afterwards, not only "installed".
 t(){ local n=$1 s=$SECONDS; shift; if out=$(bash -c "$1" 2>&1); then echo "ok   $n ($((SECONDS-s))s)"; else echo "FAIL $n ($((SECONDS-s))s): $(tail -n3 <<<"$out" | tr '\n' ' ' | cut -c1-300)"; fi; }
 case $1 in

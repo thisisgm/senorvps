@@ -1,3 +1,4 @@
+#!/bin/bash
 # mold and the build caches on one real Rust program and one C++ link
 export HOME=/root PATH=/root/.cargo/bin:$PATH
 cd /w/rs/ripgrep-src || exit 1
@@ -10,7 +11,7 @@ link) # only the last link step again, 7 times for each linker
     F=""; [ $l = mold ] && F="-C link-arg=-fuse-ld=mold"
     RUSTFLAGS="$F" CARGO_TARGET_DIR=/w/rs/t-$l cargo build -q 2>&1 | tail -2
   done
-  for i in 1 2 3 4 5 6 7; do for l in default mold; do
+  for _ in 1 2 3 4 5 6 7; do for l in default mold; do
     F=""; [ $l = mold ] && F="-C link-arg=-fuse-ld=mold"
     touch crates/core/main.rs; t=$(s); RUSTFLAGS="$F" CARGO_TARGET_DIR=/w/rs/t-$l cargo build -q; d "relink $l" $t
   done; done

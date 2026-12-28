@@ -1,3 +1,4 @@
+#!/bin/bash
 export HOME=/root PATH=/root/.cargo/bin:$PATH CARGO_INCREMENTAL=0 KACHE_CACHE_DIR=/w/rs/kc
 W=/w/rs/wt
 ms(){ date +%s%3N; }

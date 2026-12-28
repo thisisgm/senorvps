@@ -1,4 +1,5 @@
-export LC_ALL=C.UTF-8; L=/w/bin; cd /w/src
+#!/bin/bash
+export LC_ALL=C.UTF-8; L=/w/bin; cd /w/src || exit
 h(){ local n=$1; shift; hyperfine -N -i -w 2 -m 8 -M 25 --export-json /w/h.json "$@" >/dev/null 2>&1; python3 - "$n" <<'P'
 import json,sys
 r=[sum(m["time_wall_clock"]["value"] for m in x["measurements"])/len(x["measurements"])*1000 for x in json.load(open("/w/h.json"))["results"]]

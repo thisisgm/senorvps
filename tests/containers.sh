@@ -3,7 +3,7 @@
 W=~/containers-test; ok(){ if timeout 60 bash -c "$2" >/tmp/ct.out 2>&1; then echo "ok   $1"; else echo "FAIL $1: $(tail -n1 /tmp/ct.out | cut -c1-150)"; fi; }
 im=docker.io/library/alpine:3.21
 case $1 in
-start) mkdir -p $W; cd $W; for c in ct-net ct-port; do docker rm -f -t 0 $c >/dev/null 2>&1; done; echo hello > index.html
+start) mkdir -p $W; cd "$W" || exit; for c in ct-net ct-port; do docker rm -f -t 0 $c >/dev/null 2>&1; done; echo hello > index.html
   ok "start with network" "docker run -d --name ct-net $im sleep 3600 && docker exec ct-net wget -qO- -T 8 https://example.com | grep -qi example"
   ok "start with port and relative folder" "cd $W && docker run -d --name ct-port -p 8491:80 -v ./:/www:ro $im busybox-extras 2>/dev/null; docker rm -f ct-port >/dev/null; docker run -d --name ct-port -p 8491:80 -v ./:/usr/share/nginx/html:ro docker.io/library/nginx:alpine && sleep 1 && curl -fsS localhost:8491 | grep -q hello"
   ok "exit code" "docker run --rm $im sh -c 'exit 7'; [ \$? = 7 ]"; ok "input through a pipe" "[ \"\$(echo abc | docker run --rm -i $im cat)\" = abc ]"

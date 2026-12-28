@@ -10,7 +10,7 @@ cp /nixos/restore/persist/vps/server.toml /nixos/vps/server.toml
 c=/nixos/home/agent/.local/state/db-copy
 while read -r n f; do [ -d "$(dirname "/nixos$f")" ] || continue   # its folder is one that backups skip
   rm -f "/nixos$f-wal" "/nixos$f-shm"; install -o 1000 -g 1000 -m 600 "$c/$n" "/nixos$f"; done < "$c/index"
-mkdir -p -m 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$2" > /nixos/vps/secrets/backup-key)
+mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$2" > /nixos/vps/secrets/backup-key)
 if [ -f /nixos/restore/.nixstead-restore ]; then rm -rf /nixos/restore; fi
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"

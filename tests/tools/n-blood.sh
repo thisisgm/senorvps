@@ -1,3 +1,4 @@
+#!/bin/bash
 nix store gc >/dev/null 2>&1
 O=$(nix build --impure --no-link --print-out-paths -f /t/parts.nix blood); S=$(nix eval --impure --raw --expr '(import /t/parts.nix).blood.src')
 nix-store -r $S >/dev/null 2>&1; mkdir -p /w/bin /w/data /tmp/s; ln -sfn $S /w/src; ls $O/bin | tr '\n' ' '; echo

@@ -1,3 +1,4 @@
+#!/bin/bash
 # two sessions at once: each gets its own screen and browser
 python3 /s/new/t-screen.py sess-one & python3 /s/new/t-screen.py sess-two & wait
 agent-screen list; for i in $(seq 5); do systemctl --user show agent-screen-$i.slice -p MemoryMax -p MemoryCurrent --value 2>/dev/null | tr '\n' ' '; done; echo

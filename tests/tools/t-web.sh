@@ -1,7 +1,8 @@
+#!/bin/bash
 cd /w/web && (python3 -m http.server 8088 --bind 127.0.0.1 >/dev/null 2>&1 &)
 (/w/bin/blood-browser serve --cdp --port 9333 > /w/bb-serve.log 2>&1 &)
 sleep 2
-cp /w/web.mjs /w/node/web.mjs; cd /w/node
+cp /w/web.mjs /w/node/web.mjs; cd /w/node || exit
 timeout 50 node web.mjs chrome > /w/r-chrome.txt 2>&1 &
 timeout 50 node web.mjs blood > /w/r-blood.txt 2>&1 &
 wait %1 %2 2>/dev/null

@@ -1,5 +1,7 @@
+#!/bin/bash
 export HOME=/root FONTCONFIG_FILE=/nix/store/6j576dicn1c6h72lapf947b10p494f6c-fonts.conf AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage AGENT_BROWSER_IDLE_TIMEOUT_MS=8000
-export AGENT_BROWSER_EXECUTABLE_PATH=$(nix build --inputs-from path:/t/os --no-link --print-out-paths nixpkgs#chromium 2>/dev/null | head -1)/bin/chromium
+AGENT_BROWSER_EXECUTABLE_PATH=$(nix build --inputs-from path:/t/os --no-link --print-out-paths nixpkgs#chromium 2>/dev/null | head -1)/bin/chromium
+export AGENT_BROWSER_EXECUTABLE_PATH
 O=$(nix build --impure --no-link --print-out-paths -f /t/parts.nix agent-browser 2>/dev/null)/bin/agent-browser
 N=/t/ab45; [ -x $N ] || { curl -fsSL -o $N https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-musl-x64 || curl -fsSL -o $N https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-x64; chmod +x $N; }
 export O N; cat > /tmp/go4.sh <<'X'

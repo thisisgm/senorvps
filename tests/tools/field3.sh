@@ -1,7 +1,7 @@
 #!/bin/bash
 # field3.sh <rivals.json> backup|cache|docker: backup programs, compile caches, Podman against rootless Docker. Runs as the agent, only in its own new folder.
 R=$1; p(){ jq -r --arg n "$1" '.[$n]' "$R"; }; W=$(mktemp -d); cd "$W" || exit 1
-ms(){ local s=$(date +%s%N); "$@" >"$W/out" 2>&1; local r=$?; echo "$(( ($(date +%s%N)-s)/1000000 )) ms$([ $r = 0 ] || echo " FAILED $r $(tail -n1 "$W/out" | cut -c1-140)")"; }
+ms(){ local s; s=$(date +%s%N); "$@" >"$W/out" 2>&1; local r=$?; echo "$(( ($(date +%s%N)-s)/1000000 )) ms$([ $r = 0 ] || echo " FAILED $r $(tail -n1 "$W/out" | cut -c1-140)")"; }
 case $2 in
 backup)
   S=$W/src; mkdir "$S"; cp -r /persist/bench/c/data/repo/{packages,apps} "$S/" 2>/dev/null; cp /persist/bench/c/data/{items.json,lines.txt} "$S/"; echo "source: $(du -sm "$S" | cut -f1) MB, $(find "$S" -type f | wc -l) files"
@@ -16,7 +16,7 @@ backup)
   one kopia "$ko snapshot create '$S'" "$ko snapshot restore \$($ko snapshot list '$S' --json | jq -r '.[-1].id') '$W/o4'" r4 o4 ;;
 cache)
   mkdir l; for i in $(seq 80); do printf '#include <string>\n#include <vector>\n#include <map>\nstd::map<std::string,std::vector<std::string>> m%s; int f%s(int x){ m%s[std::to_string(x)].push_back("a"); return m%s.size(); }\n' $i $i $i $i > l/$i.cc; done
-  export CCACHE_DIR=$W/cc SCCACHE_DIR=$W/scc SCCACHE_SERVER_PORT=4399; cd l
+  export CCACHE_DIR=$W/cc SCCACHE_DIR=$W/scc SCCACHE_SERVER_PORT=4399; cd l || exit
   echo "no cache: $(ms bash -c "ls *.cc | xargs -P4 -n1 sh -c 'g++ -g -O0 -c \$0 -o \$0.n.o'")"
   for c in ccache sccache; do b=$(p $c)/bin/$c; x="ls *.cc | xargs -P4 -n1 sh -c '$b g++ -g -O0 -c \$0 -o \$0.$c.o'"; echo "$c: first $(ms bash -c "$x"), again $(ms bash -c "$x"), $(ls *.$c.o | wc -l) files"; done; "$(p sccache)/bin/sccache" --stop-server >/dev/null 2>&1 ;;
 docker)

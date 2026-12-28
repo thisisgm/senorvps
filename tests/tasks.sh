@@ -1,7 +1,7 @@
 #!/run/current-system/sw/bin/bash
 # each task: name | command. Runs as agent, in its own dir, prints ok/FAIL and last error line
-cd ~; mkdir -p w log; export CI=1 npm_config_yes=true
-t(){ local n=$1 l=$2; [ -z "${ONLY:-}" ] || case " $ONLY " in *" $n "*) ;; *) return 0;; esac; shift 2; mkdir -p ~/w/$n; ( cd ~/w/$n; s=$(date +%s); timeout $l bash -c "$*" > ~/log/$n 2>&1; r=$?; [ $r = 0 ] && echo "ok    $n $(( $(date +%s)-s ))s" || echo "FAIL  $n rc=$r $(grep -viE '^\s*$|npm notice|^\s+at |^}' ~/log/$n | grep -iE 'error|not found|cannot|denied|unable|no such|fail|missing|externally|read-only' | head -1 | cut -c1-210)" ); }
+cd ~ || exit; mkdir -p w log; export CI=1 npm_config_yes=true
+t(){ local n=$1 l=$2; [ -z "${ONLY:-}" ] || case " $ONLY " in *" $n "*) ;; *) return 0;; esac; shift 2; mkdir -p ~/w/$n; ( cd ~/w/$n || exit; s=$(date +%s); timeout $l bash -c "$*" > ~/log/$n 2>&1; r=$?; [ $r = 0 ] && echo "ok    $n $(( $(date +%s)-s ))s" || echo "FAIL  $n rc=$r $(grep -viE '^\s*$|npm notice|^\s+at |^}' ~/log/$n | grep -iE 'error|not found|cannot|denied|unable|no such|fail|missing|externally|read-only' | head -1 | cut -c1-210)" ); }
 a(){ t sheb_bash 5 'printf "#!/bin/bash\necho hi\n">x; chmod +x x; ./x'
 t sheb_py 5 'printf "#!/usr/bin/python3\nprint(1)\n">x; chmod +x x; ./x'
 t sheb_env_py 5 'printf "#!/usr/bin/env python3\nprint(1)\n">x; chmod +x x; ./x'
