@@ -24,7 +24,18 @@ mkdir "$lockdir" 2>/dev/null || {
   echo "another publish is running" >&2
   exit 1
 }
-trap 'rm -f -- "pub/channel/releases/$v.json.tmp.$$" "pub/channel/releases/$v.json.minisig.tmp.$$" "pub/channel/latest.tmp.$$" "pub/channel/release.json.tmp.$$" "pub/channel/release.json.minisig.tmp.$$"; rmdir "$lockdir" 2>/dev/null || true' EXIT INT TERM
+cleanup() {
+  rm -f -- \
+    "pub/channel/releases/$v.json.tmp.$$" \
+    "pub/channel/releases/$v.json.minisig.tmp.$$" \
+    "pub/channel/latest.tmp.$$" \
+    "pub/channel/release.json.tmp.$$" \
+    "pub/channel/release.json.minisig.tmp.$$"
+  rmdir "$lockdir" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 release_json="pub/channel/releases/$v.json"
 release_sig="pub/channel/releases/$v.json.minisig"
 if [ -e "$release_json" ] || [ -e "$release_sig" ]; then
