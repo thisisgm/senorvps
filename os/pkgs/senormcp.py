@@ -1109,6 +1109,80 @@ def _fetch_health_json(host, port, deadline):
     return _validated_peer_health(data), None
 
 
+def _local_interface_ips(
+    fib_trie_path="/proc/net/fib_trie", if_inet6_path="/proc/net/if_inet6"
+):
+    ips = set()
+    override = os.environ.get("SENORVPS_LOCAL_IPS", "")
+    for raw in override.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            ips.add(ipaddress.ip_address(raw).compressed)
+        except ValueError:
+            pass
+    try:
+        with open(fib_trie_path, "r", encoding="ascii", errors="replace") as handle:
+            lines = handle.readlines()
+        current_leaf = None
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("|-- "):
+                try:
+                    current_leaf = ipaddress.IPv4Address(stripped[4:].strip()).compressed
+                except ValueError:
+                    current_leaf = None
+            elif stripped.startswith("+-- ") or (
+                not line[:1].isspace() and stripped.endswith(":")
+            ):
+                current_leaf = None
+            elif stripped == "/32 host LOCAL" and current_leaf is not None:
+                ips.add(current_leaf)
+    except OSError:
+        pass
+    try:
+        with open(if_inet6_path, "r", encoding="ascii", errors="replace") as handle:
+            for line in handle:
+                fields = line.split()
+                if not fields:
+                    continue
+                try:
+                    ips.add(ipaddress.IPv6Address(bytes.fromhex(fields[0])).compressed)
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return ips
+
+
+def _is_self_endpoint(host, peer_port, port, self_name, local_ips, local_names=None):
+    if peer_port != port:
+        return False
+    norm = host.rstrip(".").lower()
+    self_norm = self_name.rstrip(".").lower()
+    if local_names is None:
+        local_names = {
+            self_norm,
+            "localhost",
+            socket.gethostname().rstrip(".").lower(),
+        }
+    if norm in local_names:
+        return True
+    if self_norm and norm.startswith(self_norm + ".") and norm.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(norm)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if ip.is_loopback:
+        return True
+    return ip.compressed in local_ips
+
+
 def _peer_endpoint(peer, default_port):
     if peer == "::1":
         return peer, default_port
@@ -1118,6 +1192,8 @@ def _peer_endpoint(peer, default_port):
     host, port = match.groups()
     if host.startswith("["):
         host = ipaddress.IPv6Address(host[1:-1]).compressed
+    elif re.fullmatch(r"[0-9.]+", host):
+        host = ipaddress.IPv4Address(host).compressed
     port = int(port) if port else default_port
     if port > 65535:
         raise ValueError("invalid peer port")
@@ -1136,7 +1212,13 @@ def fleet_status(timeout_ms=1500):
     fleet_cfg = load_fleet_config()
     self_name = fleet_cfg["name"]
     port = fleet_cfg["health_port"]
-    local_names = {self_name.rstrip(".").lower(), "127.0.0.1", "localhost", "::1"}
+    local_ips = _local_interface_ips()
+    self_norm = self_name.rstrip(".").lower()
+    local_names = {
+        self_norm,
+        "localhost",
+        socket.gethostname().rstrip(".").lower(),
+    }
     # Prefer the health daemon running as agent and collect local data in parallel
     # for callers without a listening daemon.
     fallback = object()
@@ -1148,7 +1230,7 @@ def fleet_status(timeout_ms=1500):
         except ValueError:
             unreachable[peer] = "invalid peer address"
             continue
-        if peer_port == port and host.rstrip(".").lower() in local_names:
+        if _is_self_endpoint(host, peer_port, port, self_name, local_ips, local_names):
             continue
         targets[peer] = (host, peer_port)
 

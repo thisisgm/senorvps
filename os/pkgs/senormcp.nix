@@ -116,6 +116,69 @@ stdenvNoCC.mkDerivation {
     dated = senormcp.parse_frontmatter("---\nwhen: 2025-11-25\n---\n")
     assert dated == {"when": "2025-11-25"}, dated
     assert senormcp.parse_frontmatter("---\nvalue: .nan\n---\n") is None
+    for bad_peer in (
+        "[:::]",
+        "[abcd]",
+        "[1::2::3]",
+        "999.999.999.999",
+        "1.2.3.256",
+        "01.2.3.4",
+        "a:0",
+        "a:99999",
+        "..",
+        "-x",
+    ):
+        rejected = False
+        try:
+            senormcp._peer_endpoint(bad_peer, 9108)
+        except ValueError:
+            rejected = True
+        assert rejected, bad_peer
+
+    fib_trie_fixture = """Local:
+      +-- 0.0.0.0/0 1 0 5
+         |-- 100.64.0.10
+            /32 host LOCAL
+         |-- 100.64.0.11
+            /32 link UNICAST
+            /32 host LOCAL
+         |-- 100.64.0.99
+            /32 host UNICAST
+    Main:
+      +-- 0.0.0.0/0 1 0 5
+    """
+    if_inet6_fixture = (
+        "fd7a115ca1e000000000000000000001 03 80 00 80 tailscale0\n"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        fib_trie_path = os.path.join(tmpdir, "fib_trie")
+        if_inet6_path = os.path.join(tmpdir, "if_inet6")
+        with open(fib_trie_path, "w", encoding="ascii") as handle:
+            handle.write(fib_trie_fixture)
+        with open(if_inet6_path, "w", encoding="ascii") as handle:
+            handle.write(if_inet6_fixture)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SENORVPS_LOCAL_IPS", None)
+            local_ips = senormcp._local_interface_ips(
+                fib_trie_path=fib_trie_path, if_inet6_path=if_inet6_path
+            )
+    assert local_ips == {"100.64.0.10", "100.64.0.11", "fd7a:115c:a1e0::1"}, (
+        local_ips
+    )
+    self_name = "senorvps"
+    for self_host in (
+        self_name + ".tail12345.ts.net",
+        "127.0.0.2",
+        "::ffff:127.0.0.1",
+        "100.64.0.10",
+        "fd7a:115c:a1e0::1",
+    ):
+        assert senormcp._is_self_endpoint(
+            self_host, 9108, 9108, self_name, local_ips
+        ), self_host
+    assert not senormcp._is_self_endpoint(
+        self_name + ".example.com", 9108, 9108, self_name, local_ips
+    ), "non ts.net alias must not be treated as self"
 
     proc = subprocess.Popen(
         [server_bin],
@@ -790,6 +853,10 @@ stdenvNoCC.mkDerivation {
             unreachable_peer, "self-node", "self-node:%d" % self_port,
             "127.0.0.1", peer_label(self_server), "localhost", "localhost:%d" % self_port,
             "::1", "[::1]", "[::1]:%d" % self_port,
+            "127.0.0.2:%d" % self_port,
+            "100.64.0.10:%d" % self_port,
+            "[fd7a:115c:a1e0::1]:%d" % self_port,
+            "self-node.tail12345.ts.net:%d" % self_port,
         ]
         with tempfile.TemporaryDirectory() as fleet_tmp:
             fleet_path = os.path.join(fleet_tmp, "fleet.json")
@@ -810,6 +877,7 @@ stdenvNoCC.mkDerivation {
             fleet_env = dict(
                 os.environ,
                 SENORVPS_FLEET_CONFIG=fleet_path,
+                SENORVPS_LOCAL_IPS="100.64.0.10,fd7a:115c:a1e0::1",
                 SENORMCP_SKILLS_DIR=skills_dir,
                 HTTP_PROXY=trap_url,
                 ALL_PROXY=trap_url,
@@ -859,6 +927,14 @@ stdenvNoCC.mkDerivation {
                 assert [node["peer"] for node in fleet["nodes"]] == [
                     peer_label(idle), "self", peer_label(busy), peer_label(drain),
                 ], fleet
+                assert sum(1 for node in fleet["nodes"] if node["peer"] == "self") == 1, fleet
+                for self_alias in (
+                    "127.0.0.2:%d" % self_port,
+                    "100.64.0.10:%d" % self_port,
+                    "[fd7a:115c:a1e0::1]:%d" % self_port,
+                    "self-node.tail12345.ts.net:%d" % self_port,
+                ):
+                    assert self_alias not in fleet["unreachable"], (self_alias, fleet)
                 winner = fleet["nodes"][0]
                 assert winner["name"] == "untrusted-label" and winner["score"] == 100.0, winner
                 assert winner["load1"] == 1_000_000.0 and winner["load5"] == 1.23, winner
