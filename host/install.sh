@@ -3,6 +3,8 @@
 set -euo pipefail
 # Starts only what is needed: /nix, /nixos, /persist link, one GRUB file, two grubenv keys.
 
+die() { echo "install.sh: $*" >&2; exit 1; }
+
 usage() {
   cat <<'EOF'
 Usage: install.sh [options] [seconds-to-confirm]
@@ -24,11 +26,6 @@ Environment:
   SENORVPS_PUB_URL, SERVER_TOML_FILE, TS_AUTHKEY_FILE, TS_LOGIN_SERVER,
   RESTIC_PASSWORD_FILE or RESTIC_PASSWORD for --restore
 EOF
-}
-
-join_required() {
-  echo "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing" >&2
-  exit 1
 }
 
 deadline=${DEADLINE:-900}
@@ -92,9 +89,6 @@ done
 
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
 [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
-if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" != 1 ] && [ ! -f /nixos/vps/tailscale-joined ] && [ ! -t 0 ]; then
-  join_required
-fi
 if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
   echo "hostname is empty: stop, nothing changed" >&2; exit 1
 fi
@@ -103,9 +97,6 @@ if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
 fi
 if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
   echo "server.toml file not readable: $server_toml_file: stop, nothing changed" >&2; exit 1
-fi
-if [ -n "$ts_authkey_file" ] && [ ! -r "$ts_authkey_file" ]; then
-  echo "Tailscale auth key file not readable: $ts_authkey_file: stop, nothing changed" >&2; exit 1
 fi
 host_arch=$(uname -m)
 [ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
@@ -116,20 +107,359 @@ t0=$(date +%s); step(){ echo "[$(( $(date +%s) - t0 ))s] $*"; }
 ts_pid=
 ts_key=
 ts_run=
+ts_ip=
+ts_dns=
+assume_yes=0
+input_fd=0
+tty_src=
+if [ -t 0 ]; then tty_src=/dev/fd/0; fi
 restore_pw_file=
 restore_tmp=
 cleanup(){
   if [ -n "$restore_tmp" ]; then rm -f -- "$restore_tmp"; fi
   if [ -n "$restore_pw_file" ]; then rm -f -- "$restore_pw_file"; fi
-  if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; fi
-  if [ -n "$ts_pid" ] && kill -0 "$ts_pid" 2>/dev/null; then
+  stop_tailscale
+}
+
+prompt_line() {
+  local prompt=$1 default=$2
+  printf '%s' "$prompt" >&2
+  IFS= read -r reply <&"$input_fd" || die "terminal input closed"
+  if [ -z "$reply" ]; then reply=$default; fi
+}
+
+ask_bool() {
+  local label=$1 default=$2 suffix answer
+  if [ "$default" = true ]; then suffix='[Y/n]'; else suffix='[y/N]'; fi
+  while :; do
+    prompt_line "$label $suffix " ""
+    answer=${reply:-$default}
+    case $answer in
+      y|Y|yes|YES|true|TRUE|1)
+        reply_bool=true
+        return 0
+        ;;
+      n|N|no|NO|false|FALSE|0)
+        reply_bool=false
+        return 0
+        ;;
+      *)
+        echo "Answer yes or no." >&2
+        ;;
+    esac
+  done
+}
+
+join_required() {
+  die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing"
+}
+
+check_tailscale_ready() {
+  if [ -n "$ts_authkey_file" ]; then
+    [ -r "$ts_authkey_file" ] && [ -s "$ts_authkey_file" ] ||
+      die "Tailscale auth key file is unreadable or empty: $ts_authkey_file"
+  elif [ "$allow_unjoined" -eq 0 ] &&
+    [ ! -s /nixos/var/lib/tailscale/tailscaled.state ]; then
+    if [ "$assume_yes" -eq 1 ] || [ -z "$tty_src" ]; then join_required; fi
+  fi
+}
+
+check_host_tailscaled() {
+  if [ -S /run/tailscale/tailscaled.sock ] || pgrep -x tailscaled >/dev/null 2>&1 ||
+    systemctl is-active --quiet tailscaled 2>/dev/null; then
+    printf '%s\n' "If this SSH session is over Tailscale, stopping tailscaled will disconnect it. Switch to public SSH or the provider console first." >&2
+    die "host tailscaled is active. Run sudo systemctl stop tailscaled, then retry."
+  fi
+}
+
+stop_tailscale() {
+  if [ -n "$ts_pid" ]; then
     kill "$ts_pid" 2>/dev/null || true
     wait "$ts_pid" 2>/dev/null || true
+    ts_pid=
   fi
-  if [ -n "$ts_run" ]; then rm -rf -- "$ts_run"; fi
+  if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; ts_key=; fi
+  if [ -n "$ts_run" ]; then rm -rf -- "$ts_run"; ts_run=; fi
 }
-trap cleanup EXIT
 
+tailscale_status() {
+  timeout --foreground 10 "$1" --socket="$2" status --json 2>/dev/null
+}
+
+tailscale_running() {
+  python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")' \
+    <<< "$1" 2>/dev/null
+}
+
+join_host_tailscale() {
+  local sys=$1 ts_host=$2 ts_sock ts_cli status rc up_input=/dev/null
+  rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
+  if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
+    step "skip Tailscale join (--allow-unjoined)"
+    return
+  fi
+  check_host_tailscaled
+  step "join Tailscale"
+  [ -n "$ts_host" ] || ts_host=$(hostname -s)
+  if [ -n "$ts_authkey_file" ]; then
+    ts_key=$(umask 077; mktemp /tmp/senorvps-ts-key.XXXXXX)
+    cat -- "$ts_authkey_file" > "$ts_key"
+    [ -s "$ts_key" ] || die "Tailscale auth key file is empty"
+  fi
+  mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
+  ts_run=$(mktemp -d)
+  ts_sock=$ts_run/tailscaled.sock
+  ts_cli=$sys/sw/bin/tailscale
+  "$sys/sw/bin/tailscaled" --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state \
+    --socket="$ts_sock" > /nixos/var/log/tailscale-join.log 2>&1 < /dev/null &
+  ts_pid=$!
+  for _ in $(seq 30); do
+    kill -0 "$ts_pid" 2>/dev/null || break
+    [ -S "$ts_sock" ] && break
+    sleep 1
+  done
+  if ! kill -0 "$ts_pid" 2>/dev/null || [ ! -S "$ts_sock" ]; then
+    die "temporary tailscaled did not become ready. See /nixos/var/log/tailscale-join.log"
+  fi
+
+  status=$(tailscale_status "$ts_cli" "$ts_sock") || true
+  if [ -n "$ts_key" ] || ! tailscale_running "$status"; then
+    local ts_args=(--socket="$ts_sock" up --hostname="$ts_host")
+    if [ -n "$ts_key" ]; then
+      ts_args+=(--auth-key="file:$ts_key")
+    elif [ "$assume_yes" -eq 0 ] && [ -n "$tty_src" ]; then
+      up_input=$tty_src
+    else
+      join_required
+    fi
+    if [ -n "$ts_login_server" ]; then ts_args+=(--login-server="$ts_login_server"); fi
+    while :; do
+      rc=0
+      timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
+      case $rc in
+        0) break ;;
+        130) exit 130 ;;
+        124)
+          [ "$up_input" != /dev/null ] || die "Tailscale sign-in timed out"
+          ask_bool "Tailscale sign-in timed out. Retry?" true
+          [ "$reply_bool" = true ] || die "Tailscale sign-in timed out. The staged install is available to retry."
+          ;;
+        *) die "Tailscale join failed. See /nixos/var/log/tailscale-join.log" ;;
+      esac
+    done
+    status=$(tailscale_status "$ts_cli" "$ts_sock") || die "cannot verify Tailscale sign-in"
+    tailscale_running "$status" || die "Tailscale did not reach Running after sign-in"
+  fi
+  if [ -n "$ts_login_server" ]; then
+    printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
+    chmod 0644 /nixos/vps/tailscale-login-server
+  fi
+  ts_ip=$(timeout --foreground 10 "$ts_cli" --socket="$ts_sock" ip -4 | head -n 1) || ts_ip=
+  ts_dns=$(python3 -c 'import json, sys; print(((json.load(sys.stdin).get("Self") or {}).get("DNSName") or "").rstrip("."))' <<< "$status")
+  [ -n "$ts_ip" ] || [ -n "$ts_dns" ] || die "Tailscale did not report an address for SSH"
+  printf '%s\n' "$ts_ip" "$ts_dns" > /nixos/vps/tailscale-addr
+  touch /nixos/vps/tailscale-joined
+  stop_tailscale
+}
+
+post_install_summary() {
+  local backup_configured=$1 reboot_cmd=reboot
+  if [ -n "${SUDO_USER:-}" ]; then reboot_cmd="sudo reboot"; fi
+  step "ready to restart"
+  df -h / | tail -n 1
+  printf '\n%s\n\n' "SenorVPS is ready for its first trial boot."
+  echo "1. Start the trial boot:"
+  printf '   %s\n' "$reboot_cmd"
+  echo "   Public SSH closes on reboot. Root SSH login is disabled. Sign in as admin."
+  echo "2. Connect from a device on your tailnet:"
+  if [ -n "$ts_ip" ]; then printf '   ssh admin@%s\n' "$ts_ip"; fi
+  if [ -n "$ts_dns" ]; then printf '   ssh admin@%s\n' "$ts_dns"; fi
+  if [ -z "$ts_ip" ] && [ -z "$ts_dns" ]; then
+    echo "   From the provider console, run sudo vps-join, then connect over SSH."
+  fi
+  printf '3. Confirm within %s seconds of boot or the server automatically rolls back to the old OS:\n' "$deadline"
+  echo "   sudo vps-confirm"
+  echo "4. Open T3 Code on your tailnet if confirm did not already do so:"
+  echo "   sudo vps-join"
+  echo "5. Check status and notices:"
+  echo "   sudo vps-status"
+  echo "6. Optional: reclaim old OS disk space after confirming:"
+  echo "   sudo vps-finish"
+  if [ "$backup_configured" -eq 1 ]; then
+    echo "After the first backup, save /persist/vps/secrets/backup-key off this server, then run sudo vps-ack-backup-key."
+  fi
+  echo "Check Tailscale key expiry at https://login.tailscale.com/admin/machines"
+  if [ "$do_reboot" -eq 1 ]; then
+    step "rebooting"
+    sync
+    reboot
+  fi
+}
+
+install_preflight() {
+  [ "$(id -u)" -eq 0 ] || die "install.sh must run as root (use sudo)"
+  if [ -e /persist ] && [ ! -L /persist ]; then die "/persist exists already: stop, nothing changed"; fi
+  if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
+}
+
+check_disk_space() {
+  local need=$1 free required
+  if [ -e /nix/.senorvps-managed ] || [ -e /nix/unpacked ]; then need=2; fi
+  required=$((need * 1024 * 1024 * 1024))
+  free=$(df -B1 --output=avail / | awk 'NR == 2 { print $1 }')
+  [[ $free =~ ^[0-9]+$ ]] || die "cannot determine free space on /"
+  [ "$free" -ge "$required" ] ||
+    die "disk space on /: $free bytes free, $required bytes required. Free space on / or expand the root disk, then retry."
+}
+
+ensure_prereqs() {
+  local pkgs=() c
+  for c in "$@"; do
+    if ! command -v "$c" >/dev/null 2>&1; then
+      case $c in
+        curl) pkgs+=(curl) ;;
+        zstd) pkgs+=(zstd) ;;
+        python3) pkgs+=(python3) ;;
+        ssh-keygen) pkgs+=(openssh-client) ;;
+        grub-editenv) pkgs+=(grub-common) ;;
+        pgrep) pkgs+=(procps) ;;
+        ip) pkgs+=(iproute2) ;;
+      esac
+    fi
+  done
+  if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then pkgs+=(ca-certificates); fi
+  if [ "${#pkgs[@]}" -gt 0 ]; then install_host_packages "${pkgs[@]}"; fi
+  if ! python3 -c 'try: import tomllib
+except ImportError: import tomli' >/dev/null 2>&1; then
+    install_host_packages python3-tomli
+  fi
+}
+
+install_host_packages() {
+  command -v apt-get >/dev/null 2>&1 || die "missing host tools ($*) and apt-get is not available"
+  step "install host tools: $*"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o DPkg::Lock::Timeout=300 update -qq || die "apt-get update failed"
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >/dev/null || die "apt-get install failed"
+}
+
+read_config() {
+  python3 - "$@" <<'PYTHON'
+import base64, re, shutil, struct, subprocess, sys
+
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+
+def valid_ssh_key(line):
+    if not isinstance(line, str) or any(c in line for c in "\r\n\0"):
+        return False
+    key_types = (
+        "ssh-ed25519", "ssh-rsa", "ssh-dss",
+        "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    )
+    # A supplied authorized_keys line may begin with a quoted options field.
+    text = line.lstrip(" \t")
+    if re.split(r"[ \t]+", text, maxsplit=1)[0] not in key_types:
+        text = re.sub(r'^(?:"(?:\\.|[^"\\])*"|[^" \t])+[ \t]+', "", text, count=1)
+    parts = re.split(r"[ \t]+", text, maxsplit=2)
+    if len(parts) < 2 or parts[0] not in key_types:
+        return False
+    kind = parts[0]
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+        if base64.b64encode(blob).decode("ascii") != parts[1]:
+            return False
+        offset = 0
+
+        def field():
+            nonlocal offset
+            size, = struct.unpack_from(">I", blob, offset)
+            start = offset + 4
+            offset = start + size
+            if offset > len(blob):
+                raise ValueError("truncated field")
+            return blob[start:offset]
+
+        if field() != kind.encode("ascii"):
+            return False
+        if "ed25519" in kind:
+            if len(field()) != 32:
+                return False
+        elif "ecdsa" in kind:
+            curve = kind.split("ecdsa-sha2-", 1)[1].split("@", 1)[0]
+            if field() != curve.encode("ascii"):
+                return False
+            point = field()
+            size = {"nistp256": 32, "nistp384": 48, "nistp521": 66}[curve]
+            if (point[:1], len(point)) not in ((b"\x04", 2 * size + 1),
+                                                (b"\x02", size + 1), (b"\x03", size + 1)):
+                return False
+        else:
+            for _ in range(2 if kind == "ssh-rsa" else 4):
+                if int.from_bytes(field(), "big", signed=True) <= 0:
+                    return False
+        if kind.startswith("sk-") and not field():
+            return False
+        if offset != len(blob):
+            return False
+    except (ValueError, struct.error):
+        return False
+    ssh_keygen = shutil.which("ssh-keygen")
+    return not ssh_keygen or subprocess.run(
+        [ssh_keygen, "-l", "-f", "-"], input=line + "\n", text=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+try:
+    with open(sys.argv[1], "rb") as config_file:
+        config = tomllib.load(config_file)
+    name = config["name"]
+    keys = config["admin"]["ssh_keys"]
+    backup = config.get("backup", {}).get("to", "")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?", name):
+        raise ValueError("name is missing or invalid")
+    if not isinstance(keys, list) or not keys or not all(valid_ssh_key(key) for key in keys):
+        raise ValueError("admin.ssh_keys contains a missing or invalid SSH public key")
+    if not isinstance(backup, str):
+        raise ValueError("backup.to is invalid")
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    sys.exit("server.toml: " + str(exc))
+
+print(name)
+print(int(bool(backup)))
+PYTHON
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+install_preflight
+check_host_tailscaled
+check_tailscale_ready
+[ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
+# GRUB save_env fails on layered block devices, which can cause rollback boot loops.
+disk_ok(){
+  local path=$1 src types t
+  if [ "$path" = / ]; then src=$(findmnt -no SOURCE /); else src=$(findmnt -no SOURCE --target "$path"); fi
+  [ -n "$src" ] || { echo "cannot find disk for $path: stop, nothing changed"; exit 1; }
+  types=$(lsblk -no TYPE -s "$src") || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
+  [ -n "$types" ] || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
+  while read -r t; do
+    [ -n "$t" ] || continue
+    case $t in part|disk) ;; *) echo "$path is on $t ($src): GRUB needs plain partitions, not LVM, RAID or dm-crypt: stop, nothing changed"; exit 1 ;; esac
+  done <<< "$types"
+}
+[ -d /boot/grub ] || die "/boot/grub not found: stop, nothing changed"
+disk_ok /; disk_ok /boot/grub
+need=@NEED_GB@   # pack.sh fills in the seven @...@ values
+check_disk_space "$need"
+[ ! -e /nix ] || [ -e /nix/unpacked ] || die "/nix exists already: stop, nothing changed"
+ensure_prereqs curl python3 zstd ssh-keygen grub-editenv pgrep ip
+if [ -n "$server_toml_file" ]; then read_config "$server_toml_file" >/dev/null; fi
 if [ -n "$restore_repo" ]; then
   if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
     [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
@@ -150,87 +480,6 @@ if [ -n "$restore_repo" ]; then
   fi
 fi
 
-parse_server_name() {
-  [ -r "$1" ] || return 0
-  awk -F= '
-    /^[[:space:]]*\[/ { exit }
-    /^[[:space:]]*name[[:space:]]*=/ {
-      v=$2
-      sub(/^[[:space:]]*"/, "", v)
-      sub(/".*$/, "", v)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      print v
-      exit
-    }' "$1" 2>/dev/null || true
-}
-
-join_host_tailscale() {
-  local mode=$1 ts_host keyfile ts_sock
-  ts_host=$hostname_override
-  if [ -z "$ts_host" ]; then
-    ts_host=$(parse_server_name /nixos/vps/server.toml)
-    [ -n "$ts_host" ] || ts_host=$(hostname -s)
-  fi
-  if pgrep -x tailscaled >/dev/null 2>&1 || [ -S /run/tailscale/tailscaled.sock ]; then
-    echo "host tailscaled is active: stop it before joining for the new system so state is isolated" >&2
-    exit 1
-  fi
-  if [ "$mode" = key ]; then
-    keyfile=$(umask 077; mktemp /tmp/senorvps-ts-key.XXXXXX)
-    ts_key=$keyfile
-    chmod 600 "$keyfile"
-    cat -- "$ts_authkey_file" > "$keyfile"
-    [ -s "$keyfile" ] || { echo "Tailscale auth key file is empty: stop" >&2; exit 1; }
-  fi
-  mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
-  ts_run=$(mktemp -d)
-  ts_sock=$ts_run/tailscaled.sock
-  "$sys/sw/bin/tailscaled" --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state --socket="$ts_sock" > /nixos/var/log/tailscale-join.log 2>&1 < /dev/null &
-  ts_pid=$!
-  for _ in $(seq 30); do
-    kill -0 "$ts_pid" 2>/dev/null || { echo "temporary tailscaled exited before its socket was ready: see /nixos/var/log/tailscale-join.log: stop" >&2; exit 1; }
-    [ -S "$ts_sock" ] && break
-    sleep 1
-  done
-  if ! kill -0 "$ts_pid" 2>/dev/null || [ ! -S "$ts_sock" ]; then
-    echo "temporary tailscaled did not become ready: see /nixos/var/log/tailscale-join.log: stop" >&2
-    exit 1
-  fi
-  local ts_args=(--socket="$ts_sock" up --hostname="$ts_host")
-  if [ "$mode" = key ]; then ts_args+=(--auth-key="file:$keyfile"); fi
-  if [ -n "$ts_login_server" ]; then ts_args+=(--login-server="$ts_login_server"); fi
-  if [ "$mode" = key ]; then
-    timeout 120 "$sys/sw/bin/tailscale" "${ts_args[@]}"
-  else
-    timeout 600 "$sys/sw/bin/tailscale" "${ts_args[@]}"
-  fi
-  if [ -n "$ts_login_server" ]; then
-    printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
-    chmod 0644 /nixos/vps/tailscale-login-server
-  fi
-  touch /nixos/vps/tailscale-joined
-  kill "$ts_pid" 2>/dev/null || true
-  wait "$ts_pid" 2>/dev/null || true
-  ts_pid=
-}
-
-[ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
-# GRUB save_env fails on layered block devices, which can cause rollback boot loops.
-disk_ok(){
-  local path=$1 src types t
-  if [ "$path" = / ]; then src=$(findmnt -no SOURCE /); else src=$(findmnt -no SOURCE --target "$path"); fi
-  [ -n "$src" ] || { echo "cannot find disk for $path: stop, nothing changed"; exit 1; }
-  types=$(lsblk -no TYPE -s "$src") || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
-  [ -n "$types" ] || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
-  while read -r t; do
-    [ -n "$t" ] || continue
-    case $t in part|disk) ;; *) echo "$path is on $t ($src): GRUB needs plain partitions, not LVM, RAID or dm-crypt: stop, nothing changed"; exit 1 ;; esac
-  done <<< "$types"
-}
-disk_ok /; disk_ok /boot/grub
-need=@NEED_GB@   # pack.sh fills in the seven @...@ values
-[ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge $need ] || { echo "needs $need GB free: stop, nothing changed"; exit 1; }
-[ ! -e /nix ] || [ -e /nix/unpacked ] || { echo "/nix exists already: stop, nothing changed"; exit 1; }
 if [ -n "$restore_repo" ]; then
   restore_script=$(dirname "$0")/restore.sh
   if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ]; then
@@ -243,11 +492,10 @@ if [ -n "$restore_repo" ]; then
     echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
   fi
 fi
-command -v zstd >/dev/null || { apt-get update -qq; apt-get install -y -qq zstd >/dev/null; }
 if [ -e /nix/unpacked ]; then step "system already here"; else step "download system"
   # Unpack beside its final place while the checksum is made. Nothing from it runs before the checksum is right.
   rm -rf /senorvps.part; mkdir /senorvps.part
-  got=$(curl -fsS $pub/system.tar.zst | tee >(tar -C /senorvps.part --zstd -xf - >&2 && echo 0 > /senorvps.part/tar-result || echo 1 > /senorvps.part/tar-result) | sha256sum | cut -d' ' -f1) || true   # a failed download fails the check below
+  got=$(curl -fsS "$pub/system.tar.zst" | tee >(tar -C /senorvps.part --zstd -xf - >&2 && echo 0 > /senorvps.part/tar-result || echo 1 > /senorvps.part/tar-result) | sha256sum | cut -d' ' -f1) || true   # a failed download fails the check below
   for _ in $(seq 600); do [ -s /senorvps.part/tar-result ] && break; sleep 1; done
   if [ "$got" != "@SYSTEM_SHA256@" ] || [ "$(cat /senorvps.part/tar-result)" != 0 ]; then rm -rf /senorvps.part; echo "download is damaged or not ours: stop, nothing changed"; exit 1; fi
   touch /senorvps.part/nix/unpacked; mv /senorvps.part/nix /nix; rm -rf /senorvps.part; fi
@@ -265,10 +513,24 @@ else
     rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
   fi
 fi
+rm -f /nixos/vps/disk.env
 mv -f -- "$toml" /nixos/vps/server.toml
 echo '@RELEASE_KEY@' > /nixos/vps/release.pub
-tr -d '\n' < /etc/machine-id > /nixos/etc/machine-id; echo >> /nixos/etc/machine-id
-install -m 600 /etc/ssh/ssh_host_ed25519_key /nixos/var/lib/vps/ssh/host_ed25519; install -m 644 /etc/ssh/ssh_host_ed25519_key.pub /nixos/var/lib/vps/ssh/host_ed25519.pub
+mid=
+if [ -r /etc/machine-id ]; then mid=$(tr -d '\n' < /etc/machine-id); fi
+if [ -z "$mid" ] && [ -r /nixos/etc/machine-id ]; then mid=$(tr -d '\n' < /nixos/etc/machine-id); fi
+if [ -z "$mid" ]; then mid=$(tr -d '-' < /proc/sys/kernel/random/uuid); fi
+printf '%s\n' "$mid" > /nixos/etc/machine-id
+keydir=/nixos/var/lib/vps/ssh
+if [ -s /etc/ssh/ssh_host_ed25519_key ] && [ -r /etc/ssh/ssh_host_ed25519_key.pub ]; then
+  install -m 600 /etc/ssh/ssh_host_ed25519_key "$keydir/host_ed25519"
+  install -m 644 /etc/ssh/ssh_host_ed25519_key.pub "$keydir/host_ed25519.pub"
+elif [ ! -s "$keydir/host_ed25519" ] || [ ! -s "$keydir/host_ed25519.pub" ]; then
+  rm -f -- "$keydir/host_ed25519" "$keydir/host_ed25519.pub"
+  ssh-keygen -q -t ed25519 -N "" -C senorvps -f "$keydir/host_ed25519" || die "cannot generate SSH host key: stop"
+  chmod 600 "$keydir/host_ed25519"
+  chmod 644 "$keydir/host_ed25519.pub"
+fi
 step "copy network settings"
 python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s, sys
@@ -333,12 +595,16 @@ if [ -n "$restore_repo" ]; then
   if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
   bash "$restore_script" "$restore_repo"
 fi
+config=$(read_config /nixos/vps/server.toml)
+ts_host=${hostname_override:-${config%%$'\n'*}}
+backup_configured=${config##*$'\n'}
 toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
 if [ "$toml_sha" != "@TOML_SHA256@" ]; then
   step "build system with custom or restored server.toml"
   if ! src_dir=$(readlink -f "$sys/etc/vps/source") || [ ! -d "$src_dir" ]; then
     echo "packed system source is missing: stop" >&2; exit 1
   fi
+  echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
   rebuilt=$(
     NIX_REMOTE=local \
     NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
@@ -359,20 +625,6 @@ if [ "$hostname_explicit" = 1 ]; then
   printf '%s\n' "$hostname_override" > /nixos/vps/tailscale-hostname
   chmod 0644 /nixos/vps/tailscale-hostname
 fi
-if [ ! -e /nixos/vps/tailscale-joined ]; then
-  if [ -n "$ts_authkey_file" ]; then
-    step "join Tailscale"
-    join_host_tailscale key
-  elif [ "$allow_unjoined" -eq 1 ]; then
-    step "skip Tailscale join (--allow-unjoined)"
-  elif [ -t 0 ]; then
-    step "join Tailscale"
-    join_host_tailscale interactive
-  fi
-fi
-if [ ! -e /nixos/vps/tailscale-joined ] && [ "$allow_unjoined" -ne 1 ]; then
-  join_required
-fi
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
 sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }
 params="rd.systemd.mount-extra=$(sub /sysroot/nix nix) rd.systemd.mount-extra=$(sub /sysroot/persist nixos) systemd.mount-extra=UUID=$uuid:/run/vps/disk:ext4:noatime"
@@ -381,28 +633,8 @@ if [ "$(findmnt -no TARGET --target /boot/grub | head -1)" != / ]; then
   params="$params systemd.mount-extra=UUID=$bootuuid:/run/vps/disk/boot:$bootfs"
 fi
 printf 'UUID=%s\nGRUBDIR=/run/vps/disk/boot/grub\nPARAMS="%s"\n' "$uuid" "$params" > /nixos/vps/disk.env
+join_host_tailscale "$sys" "$ts_host"
 step "boot entry"
 TRIAL=install DEADLINE=$deadline "$sys/sw/bin/vps-boot" "$sys" trial
 grub-editenv /boot/grub/grubenv set vps_try=1; sync
-step "ready to restart"; df -h / | tail -1
-echo
-echo "SenorVPS install finished and ready for its first trial boot."
-echo
-echo "Trial deadline: ${deadline} s. After reboot, SSH in and run: sudo vps-confirm"
-if [ ! -e /nixos/vps/tailscale-joined ]; then
-  echo "Tailscale is not joined yet."
-fi
-echo "After first boot, run: sudo vps-join"
-echo "It joins Tailscale if needed and opens T3 Code over HTTPS on the tailnet."
-echo "Reclaim old OS disk space once confirmed: sudo vps-finish"
-echo "After the first backup, copy /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
-echo "Check status and notices: sudo vps-status"
-echo
-if [ "$do_reboot" -eq 1 ]; then
-  step "rebooting"
-  sync
-  reboot
-else
-  echo "Reboot to start the trial system:"
-  echo "  reboot"
-fi
+post_install_summary "$backup_configured"
