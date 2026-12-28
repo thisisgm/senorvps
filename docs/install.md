@@ -38,6 +38,10 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, or the first T3 Code version, or to configure a signed update channel, backups, or a fleet. Enter `clear` at the version prompt to install the latest release. The direct installer builds from the project's flake and uses the existing network configuration to prepare the trial boot.
 
+At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
+
+Direct and packed installs show an ASCII progress bar from 0% to 100% with elapsed time. Redirected output uses milestone lines. Use `-v` or `--verbose` to stream command output. On an installation failure, the installer prints the current step, host details, and up to 100 lines from the redacted log. It keeps the private log on disk and gives you the GitHub issue URL so you can paste the report into a new issue.
+
 Cloud-init usually puts your key in an existing user's `~/.ssh/authorized_keys`. The installer looks at the invoking sudo user's file, then at `/home/*/.ssh/authorized_keys` and `/root/.ssh/authorized_keys` if no keys were supplied explicitly. Auto-detection imports bare SSH public-key lines, skips blank lines, comments, malformed entries, and entries with options such as `command=` or `from=`, and deduplicates by key type and key data. This avoids turning a restricted cloud-init key into an unrestricted key. Check that every proposed key belongs on the new host. Use an explicit key list to control which keys are installed.
 
 The installer stops before rebooting by default. Check that Tailscale enrollment succeeded before running `sudo reboot` (or `reboot` as root). Enrollment happens on the old OS using the new system's Tailscale state. Use `--allow-unjoined` only in a lab with separately provisioned access.
@@ -88,6 +92,7 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--no-reboot` | Leaves the machine on the old OS after staging the first boot. This is the default. |
 | `--dry-run <path>` | Writes a TOML preview and exits before provisioning. |
 | `-y`, `--yes` | Skips the wizard and install confirmation. A protected auth key file is the unattended join path. |
+| `-v`, `--verbose` | Streams full command output in direct and packed installs. |
 | `-h`, `--help` | Prints the installer help. |
 
 ## Environment variables

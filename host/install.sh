@@ -3,7 +3,283 @@
 set -euo pipefail
 # Starts only what is needed: /nix, /nixos, /persist link, one GRUB file, two grubenv keys.
 
-die() { echo "install.sh: $*" >&2; exit 1; }
+# Both installers are distributed as standalone scripts.
+init_install_ui() {
+  exec {install_stdout}>&1 {install_stderr}>&2
+  install_start=$SECONDS
+  install_step="Installer setup"
+  install_error=
+  install_log=
+  log_pid=
+  heartbeat_pid=
+  progress_pct=0
+  progress_label=
+  progress_visible=0
+  progress_enabled=1
+  delegated=0
+  verbose=0
+}
+
+redact_keys() { sed -uE 's/tskey-[A-Za-z0-9_-]+/[REDACTED]/g'; }
+
+session_output() {
+  if [ "$verbose" -eq 1 ]; then
+    redact_keys | tee -a "$install_log" >&"$install_stderr"
+  else
+    redact_keys >> "$install_log"
+  fi
+}
+
+start_install_log() {
+  install_log=$(mktemp /tmp/senorvps-install-XXXXXX.log) || die "cannot create the install log"
+  chmod 0600 "$install_log" || die "cannot set install log permissions"
+  exec > >(session_output) 2>&1
+  log_pid=$!
+}
+
+stop_install_log() {
+  if [ -n "$log_pid" ]; then
+    exec 1>&"$install_stdout" 2>&"$install_stderr"
+    wait "$log_pid" || true
+    log_pid=
+  fi
+}
+
+die() { install_error=$*; exit 1; }
+
+step() {
+  install_step=$*
+  printf '%s\n' "$install_step" >&2
+}
+
+draw_progress() {
+  local elapsed=$((SECONDS - install_start)) filled=$((progress_pct * 24 / 100))
+  local bar='########################------------------------'
+  printf '%s[%s] %3d%%  %s  %dm %ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
+    "$progress_label" "$((elapsed / 60))" "$((elapsed % 60))" "$2" >&"$install_stderr"
+}
+
+progress() {
+  local previous_bucket=$((progress_pct / 10)) previous_label=$progress_label
+  if [ "$1" -gt "$progress_pct" ]; then progress_pct=$1; fi
+  if [ "$progress_pct" -gt 100 ]; then progress_pct=100; fi
+  progress_label=$2
+  if [ "$verbose" -eq 1 ] || [ "$progress_enabled" -eq 0 ]; then return; fi
+  if [ -t "$install_stderr" ]; then
+    draw_progress $'\r\033[K' ""
+    progress_visible=1
+  elif [ "$previous_label" != "$progress_label" ] || [ "$previous_bucket" -ne "$((progress_pct / 10))" ]; then
+    draw_progress "" $'\n'
+  fi
+}
+
+clear_progress() {
+  if [ "$progress_visible" -eq 1 ]; then
+    printf '\r\033[K' >&"$install_stderr"
+    progress_visible=0
+  fi
+}
+
+start_heartbeat() {
+  if [ "$progress_visible" -eq 1 ]; then
+    (while sleep 1; do draw_progress $'\r\033[K' ""; done) &
+    heartbeat_pid=$!
+  fi
+}
+
+stop_heartbeat() {
+  if [ -n "$heartbeat_pid" ]; then
+    kill "$heartbeat_pid" 2>/dev/null || true
+    wait "$heartbeat_pid" 2>/dev/null || true
+    heartbeat_pid=
+  fi
+}
+
+finish_install() {
+  local status=$1 os=unknown log_tailscale=${ts_pid:-}
+  trap - EXIT
+  set +e
+  stop_heartbeat
+  clear_progress
+  cleanup
+  if [ -n "$log_tailscale" ] && [ -n "$install_log" ] &&
+    [ "$status" -ne 0 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; then
+    tail -n 100 /nixos/var/log/tailscale-join.log >&2
+  fi
+  stop_install_log
+
+  case $status in
+    0|130|143) [ -z "$install_log" ] || rm -f -- "$install_log"; return ;;
+  esac
+  if [ "$delegated" -eq 1 ]; then
+    if [ -s "$install_log" ]; then printf 'Launcher log saved to: %s\n' "$install_log" >&2; fi
+    return
+  fi
+
+  printf 'install.sh: %s\n' "${install_error:-$install_step failed (exit $status)}" | redact_keys >&2
+  if [ "$install_error" = cancelled ]; then
+    [ -z "$install_log" ] || rm -f -- "$install_log"
+    return
+  fi
+  if [ -s "$install_log" ]; then
+    if [ -r /etc/os-release ]; then
+      os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -n 1)
+      os=${os#\"}; os=${os%\"}
+    fi
+    {
+      printf '\nStep: %s\nArchitecture: %s\nKernel: %s\nOS: %s\n' \
+        "$install_step" "$(uname -m)" "$(uname -r)" "${os:-unknown}"
+      printf '%s\n' '--- install log (last 100 lines) ---'
+      tail -n 100 -- "$install_log"
+      printf '%s\n' '--- end install log ---' "Full log saved to: $install_log"
+    } | redact_keys >&2
+  elif [ -n "$install_log" ]; then
+    printf 'Full log saved to: %s\n' "$install_log" >&2
+  fi
+  if [ -n "$install_log" ] || [ "$install_error" = "cannot create the install log" ]; then
+    printf '\n%s\n%s\n' 'Please copy and paste the output above into a GitHub issue so we can fix it:' \
+      '  https://github.com/thisisgm/senorvps/issues/new' >&2
+  fi
+}
+
+run_restore() {
+  local password=${RESTIC_PASSWORD:-} line
+  if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then password=$(cat -- "$RESTIC_PASSWORD_FILE") || return; fi
+  bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
+    if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
+    printf '%s\n' "$line"
+  done
+}
+
+run_nix_build() {
+  local end=$1 nix_bin=$2
+  shift 2
+  if [ "$verbose" -eq 1 ]; then
+    "$nix_bin" --print-build-logs "$@"
+    return
+  fi
+  python3 - "$install_stderr" "$((SECONDS - install_start))" "$progress_pct" "$end" "$progress_label" \
+    "$nix_bin" --log-format internal-json "$@" <<'PYTHON'
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+
+terminal = os.fdopen(int(sys.argv[1]), "w", closefd=False)
+elapsed, start, end = map(int, sys.argv[2:5])
+label = sys.argv[5]
+tty = terminal.isatty()
+started = time.monotonic()
+percent = start
+last_bucket = start // 10
+activities, packages, progress, expected = {}, {}, {}, {}
+completed = {100: 0, 105: 0}
+ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
+def log(message):
+    print(ansi.sub("", message), file=sys.stderr, flush=True)
+
+def event(line):
+    if not line.startswith("@nix "):
+        log(line)
+        return
+    try:
+        record = json.loads(line[5:])
+        action = record["action"]
+        ident = record.get("id")
+        kind = record.get("type")
+        fields = record.get("fields", [])
+        if action == "start":
+            activities[ident] = kind
+            if kind == 105:
+                name = os.path.basename(fields[0]).partition("-")[2]
+                if name.endswith(".drv"):
+                    name = name[:-4]
+                packages[ident] = re.sub(r"[^a-zA-Z0-9._+-]", "", name)[:28]
+        elif action == "stop":
+            activity = activities.pop(ident, None)
+            packages.pop(ident, None)
+            if activity == 101:
+                progress.pop(ident, None)
+            if activity in completed:
+                completed[activity] += 1
+        elif action == "result":
+            if kind == 105 and activities.get(ident) in (101, 103, 104):
+                done, total, _, _ = fields[:4]
+                progress[ident] = (activities[ident], max(0, done), max(0, total))
+            elif kind == 106 and fields[0] in completed:
+                expected[ident, fields[0]] = max(0, fields[1])
+            elif kind in (101, 107):
+                log(str(fields[0]))
+        elif action == "msg":
+            log(str(record.get("msg", "")))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        log("Could not decode a Nix log event")
+
+def counts(aggregate, activity):
+    entries = [(done, total) for kind, done, total in progress.values() if kind == aggregate]
+    done = max([completed[activity]] + [entry[0] for entry in entries])
+    totals = [entry[1] for entry in entries]
+    totals.extend(total for (_, kind), total in expected.items() if kind == activity)
+    return done, max(totals) if totals else None
+
+def redraw():
+    global percent, last_bucket
+    copied, copy_total = counts(103, 100)
+    built, build_total = counts(104, 105)
+    if packages or built:
+        build_total = max(build_total or 0, built + len(packages))
+    transfer = max((min(1, done / total) for kind, done, total in progress.values()
+                    if kind == 101 and total), default=0)
+    download = min(1, (copied + transfer) / copy_total) if copy_total else transfer
+    download_weight = 1 if build_total == 0 else 0.4
+    fraction = download_weight * download
+    if build_total:
+        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or packages else 0)
+    percent = max(percent, min(end, start + int((end - start) * fraction)))
+
+    if tty or percent // 10 != last_bucket:
+        last_bucket = percent // 10
+        package = next(reversed(packages.values()), "") if tty else ""
+        heading = "Building " + package if package else label
+        seconds = elapsed + int(time.monotonic() - started)
+        filled = percent * 24 // 100
+        bar = "#" * filled + "-" * (24 - filled)
+        print(f"[{bar}] {percent:3d}%  {heading}  {seconds // 60}m {seconds % 60}s",
+              file=terminal, end="" if tty else "\n", flush=False)
+        terminal.flush()
+
+def tick():
+    if tty:
+        terminal.write("\r\033[K")
+    redraw()
+
+with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
+    fd = nix.stderr.fileno()
+    pending = b""
+    next_tick = time.monotonic()
+    while True:
+        ready, _, _ = select.select([fd], [], [], max(0, min(1, next_tick - time.monotonic())))
+        if ready:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                event(line.decode("utf-8", errors="replace"))
+        if time.monotonic() >= next_tick:
+            tick()
+            next_tick = time.monotonic() + 1
+    if pending:
+        event(pending.decode("utf-8", errors="replace"))
+    tick()
+    status = nix.wait()
+sys.exit(status if status >= 0 else 128 - status)
+PYTHON
+}
 
 usage() {
   cat <<'EOF'
@@ -20,6 +296,7 @@ Options:
   --allow-unjoined                 skip the pre-restart Tailscale join (labs with separate access)
   --reboot                         reboot at the end
   --no-reboot                      do not reboot at the end (default)
+  -v, --verbose                    stream full installation output
   -h, --help                       show this help
 
 Environment:
@@ -27,8 +304,6 @@ Environment:
   RESTIC_PASSWORD_FILE or RESTIC_PASSWORD for --restore
 EOF
 }
-
-step() { echo "[$(( $(date +%s) - t0 ))s] $*"; }
 
 cleanup(){
   if [ -n "$download_pid" ]; then
@@ -43,7 +318,8 @@ cleanup(){
 
 prompt_line() {
   local prompt=$1 default=$2
-  printf '%s' "$prompt" >&2
+  clear_progress
+  printf '%s' "$prompt" >&"$install_stderr"
   IFS= read -r reply <&"$input_fd" || die "terminal input closed"
   if [ -z "$reply" ]; then reply=$default; fi
 }
@@ -64,7 +340,7 @@ ask_bool() {
         return 0
         ;;
       *)
-        echo "Answer yes or no." >&2
+        echo "Answer yes or no." >&"$install_stderr"
         ;;
     esac
   done
@@ -106,6 +382,10 @@ stop_tailscale() {
     kill "$ts_pid" 2>/dev/null || true
     wait "$ts_pid" 2>/dev/null || true
     ts_pid=
+  fi
+  if [ -n "$ts_log_pid" ]; then
+    wait "$ts_log_pid" || true
+    ts_log_pid=
   fi
   if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; ts_key=; fi
   if [ -n "$ts_run" ]; then rm -rf -- "$ts_run"; ts_run=; fi
@@ -161,7 +441,7 @@ wait_for_tailscale() {
 }
 
 join_host_tailscale() {
-  local sys=$1 ts_host=$2 ts_sock ts_cli rc up_input=/dev/null reuse_state=0 force_reauth=0
+  local sys=$1 ts_host=$2 ts_sock ts_cli rc ts_log_fd up_input=/dev/null reuse_state=0 force_reauth=0
   rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
   if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
     step "skip Tailscale join (--allow-unjoined)"
@@ -169,6 +449,7 @@ join_host_tailscale() {
   fi
   check_host_tailscaled
   step "join Tailscale"
+  progress 92 "Join Tailscale"
   [ -n "$ts_host" ] || ts_host=$(hostname -s)
   if [ -n "$ts_authkey_file" ]; then
     ts_key=$(umask 077; mktemp /tmp/senorvps-ts-key.XXXXXX)
@@ -182,9 +463,12 @@ join_host_tailscale() {
   ts_run=$(mktemp -d)
   ts_sock=$ts_run/tailscaled.sock
   ts_cli=$sys/sw/bin/tailscale
+  exec {ts_log_fd}> >(redact_keys > /nixos/var/log/tailscale-join.log)
+  ts_log_pid=$!
   "$sys/sw/bin/tailscaled" --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state \
-    --socket="$ts_sock" > /nixos/var/log/tailscale-join.log 2>&1 < /dev/null &
+    --socket="$ts_sock" >&"$ts_log_fd" 2>&1 < /dev/null &
   ts_pid=$!
+  exec {ts_log_fd}>&-
   for _ in $(seq 30); do
     kill -0 "$ts_pid" 2>/dev/null || break
     [ -S "$ts_sock" ] && break
@@ -208,7 +492,13 @@ join_host_tailscale() {
     if [ "$force_reauth" -eq 1 ]; then ts_args+=(--force-reauth); fi
     while :; do
       rc=0
-      timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
+      clear_progress
+      if [ "$verbose" -eq 1 ]; then
+        timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
+      else
+        timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" 2>&1 |
+          redact_keys | tee /dev/stderr >&"$install_stderr" || rc=$?
+      fi
       case $rc in
         0)
           if wait_for_tailscale "$ts_cli" "$ts_sock" joined; then break; fi
@@ -218,7 +508,7 @@ join_host_tailscale() {
           fi
           die "Tailscale did not come online with an SSH address. Check tailnet approval and /nixos/var/log/tailscale-join.log, then retry."
           ;;
-        130) exit 130 ;;
+        130|143) exit "$rc" ;;
         124)
           [ "$up_input" != /dev/null ] || die "Tailscale sign-in timed out"
           ask_bool "Tailscale sign-in timed out. Retry?" true
@@ -241,29 +531,36 @@ post_install_summary() {
   local backup_configured=$1 reboot_cmd=reboot
   if [ -n "${SUDO_USER:-}" ]; then reboot_cmd="sudo reboot"; fi
   step "ready to restart"
-  df -h / | tail -n 1
-  printf '\n%s\n\n' "SenorVPS is ready for its first trial boot."
-  echo "1. Start the trial boot:"
-  printf '   %s\n' "$reboot_cmd"
-  echo "   Public SSH closes on reboot. Root SSH login is disabled. Sign in as admin."
-  echo "2. Connect from a device on your tailnet:"
-  if [ -n "$ts_ip" ]; then printf '   ssh admin@%s\n' "$ts_ip"; fi
-  if [ -n "$ts_dns" ]; then printf '   ssh admin@%s\n' "$ts_dns"; fi
-  if [ -z "$ts_ip" ] && [ -z "$ts_dns" ]; then
-    echo "   Using your separately provisioned lab access, run sudo vps-join, then connect over Tailscale SSH (standard provider consoles cannot log in)."
+  progress 100 "Ready to reboot"
+  if [ "$progress_visible" -eq 1 ]; then
+    printf '\n' >&"$install_stderr"
+    progress_visible=0
   fi
-  printf '3. Confirm within %s seconds of boot or the server automatically rolls back to the old OS:\n' "$deadline"
-  echo "   sudo vps-confirm"
-  echo "4. Open T3 Code on your tailnet if confirm did not already do so:"
-  echo "   sudo vps-join"
-  echo "5. Check status and notices:"
-  echo "   sudo vps-status"
-  echo "6. Optional: reclaim old OS disk space after confirming:"
-  echo "   sudo vps-finish"
-  if [ "$backup_configured" -eq 1 ]; then
-    echo "After the first backup, save /persist/vps/secrets/backup-key off this server, then run sudo vps-ack-backup-key."
-  fi
-  echo "Check Tailscale key expiry at https://login.tailscale.com/admin/machines"
+  {
+    df -h / | tail -n 1
+    printf '\n%s\n\n' "SenorVPS is ready for its first trial boot."
+    echo "1. Start the trial boot:"
+    printf '   %s\n' "$reboot_cmd"
+    echo "   Public SSH closes on reboot. Root SSH login is disabled. Sign in as admin."
+    echo "2. Connect from a device on your tailnet:"
+    if [ -n "$ts_ip" ]; then printf '   ssh admin@%s\n' "$ts_ip"; fi
+    if [ -n "$ts_dns" ]; then printf '   ssh admin@%s\n' "$ts_dns"; fi
+    if [ -z "$ts_ip" ] && [ -z "$ts_dns" ]; then
+      echo "   Using your separately provisioned lab access, run sudo vps-join, then connect over Tailscale SSH (standard provider consoles cannot log in)."
+    fi
+    printf '3. Confirm within %s seconds of boot or the server automatically rolls back to the old OS:\n' "$deadline"
+    echo "   sudo vps-confirm"
+    echo "4. Open T3 Code on your tailnet if confirm did not already do so:"
+    echo "   sudo vps-join"
+    echo "5. Check status and notices:"
+    echo "   sudo vps-status"
+    echo "6. Optional: reclaim old OS disk space after confirming:"
+    echo "   sudo vps-finish"
+    if [ "$backup_configured" -eq 1 ]; then
+      echo "After the first backup, save /persist/vps/secrets/backup-key off this server, then run sudo vps-ack-backup-key."
+    fi
+    echo "Check Tailscale key expiry at https://login.tailscale.com/admin/machines"
+  } >&"$install_stdout"
   if [ "$do_reboot" -eq 1 ]; then
     step "rebooting"
     sync
@@ -327,8 +624,7 @@ apt_update() {
   local attempt output status
   for ((attempt = 1; attempt <= 30; attempt++)); do
     status=0
-    output=$(LC_ALL=C apt-get update -qq 2>&1) || status=$?
-    if [ -n "$output" ]; then printf '%s\n' "$output" >&2; fi
+    output=$(LC_ALL=C apt-get update 2>&1 | tee /dev/stderr) || status=$?
     if [ "$status" -eq 0 ]; then return 0; fi
     [[ $output == *"Could not get lock"* ]] || die "apt-get update failed"
     if [ "$attempt" -lt 30 ]; then sleep 10; fi
@@ -341,7 +637,7 @@ install_host_packages() {
   step "install host tools: $*"
   export DEBIAN_FRONTEND=noninteractive
   apt_update
-  apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >/dev/null || die "apt-get install failed"
+  apt-get -o DPkg::Lock::Timeout=300 install -y "$@" || die "apt-get install failed"
 }
 
 read_config() {
@@ -563,9 +859,9 @@ PYTHON
 disk_ok(){
   local path=$1 src types t
   if [ "$path" = / ]; then src=$(findmnt -no SOURCE /); else src=$(findmnt -no SOURCE --target "$path"); fi
-  [ -n "$src" ] || { echo "cannot find disk for $path: stop, nothing changed"; exit 1; }
-  types=$(lsblk -no TYPE -s "$src") || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
-  [ -n "$types" ] || { echo "cannot inspect disk for $path: stop, nothing changed"; exit 1; }
+  [ -n "$src" ] || die "cannot find disk for $path: stop, nothing changed"
+  types=$(lsblk -no TYPE -s "$src") || die "cannot inspect disk for $path: stop, nothing changed"
+  [ -n "$types" ] || die "cannot inspect disk for $path: stop, nothing changed"
   while read -r t; do
     [ -n "$t" ] || continue
     case $t in part|disk) ;; *) echo "$path is on $t ($src): GRUB needs plain partitions, not LVM, RAID or dm-crypt: stop, nothing changed"; exit 1 ;; esac
@@ -619,8 +915,7 @@ else
   if ! wait "$download_pid"; then
     download_pid=
     rm -rf /senorvps.part
-    echo "download is damaged or not ours: stop, nothing changed" >&2
-    exit 1
+    die "download is damaged or not ours: stop, nothing changed"
   fi
   download_pid=
   touch /senorvps.part/nix/unpacked; mv /senorvps.part/nix /nix; rm -rf /senorvps.part; fi
@@ -640,71 +935,8 @@ main() {
   allow_unjoined=0
   positional_deadline=0
   restore_pw=
-
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --help|-h) usage; exit 0 ;;
-      --deadline)
-        [ $# -ge 2 ] || { echo "--deadline needs a value: stop, nothing changed" >&2; exit 1; }
-        deadline=$2; shift 2 ;;
-      --deadline=*) deadline=${1#*=}; shift ;;
-      --pub)
-        [ $# -ge 2 ] || { echo "--pub needs a value: stop, nothing changed" >&2; exit 1; }
-        pub=$2; shift 2 ;;
-      --pub=*) pub=${1#*=}; shift ;;
-      --server-toml)
-        [ $# -ge 2 ] || { echo "--server-toml needs a value: stop, nothing changed" >&2; exit 1; }
-        server_toml_file=$2; shift 2 ;;
-      --server-toml=*) server_toml_file=${1#*=}; shift ;;
-      --tailscale-authkey-file)
-        [ $# -ge 2 ] || { echo "--tailscale-authkey-file needs a value: stop, nothing changed" >&2; exit 1; }
-        ts_authkey_file=$2; shift 2 ;;
-      --tailscale-authkey-file=*) ts_authkey_file=${1#*=}; shift ;;
-      --tailscale-login-server)
-        [ $# -ge 2 ] || { echo "--tailscale-login-server needs a value: stop, nothing changed" >&2; exit 1; }
-        ts_login_server=$2; shift 2 ;;
-      --tailscale-login-server=*) ts_login_server=${1#*=}; shift ;;
-      --hostname)
-        [ $# -ge 2 ] || { echo "--hostname needs a value: stop, nothing changed" >&2; exit 1; }
-        hostname_override=$2; hostname_explicit=1; shift 2 ;;
-      --hostname=*) hostname_override=${1#*=}; hostname_explicit=1; shift ;;
-      --restore)
-        [ $# -ge 2 ] || { echo "--restore needs a value: stop, nothing changed" >&2; exit 1; }
-        restore_repo=$2; shift 2 ;;
-      --restore=*) restore_repo=${1#*=}; shift ;;
-      --allow-unjoined) allow_unjoined=1; shift ;;
-      --reboot) do_reboot=1; shift ;;
-      --no-reboot) do_reboot=0; shift ;;
-      -*)
-        echo "unknown option: $1: stop, nothing changed" >&2; usage >&2; exit 1 ;;
-      *)
-        if [ "$positional_deadline" -eq 0 ] && [[ $1 =~ ^[1-9][0-9]*$ ]]; then
-          deadline=$1; positional_deadline=1; shift
-        else
-          echo "unexpected argument: $1: stop, nothing changed" >&2; usage >&2; exit 1
-        fi
-        ;;
-    esac
-  done
-
-  [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
-  [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
-  if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
-    echo "hostname is empty: stop, nothing changed" >&2; exit 1
-  fi
-  if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
-    echo "--server-toml cannot be combined with --restore: stop, nothing changed" >&2; exit 1
-  fi
-  if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
-    echo "server.toml file not readable: $server_toml_file: stop, nothing changed" >&2; exit 1
-  fi
-  host_arch=$(uname -m)
-  [ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
-  cfg_name=server
-  if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
-
-  t0=$(date +%s)
   ts_pid=
+  ts_log_pid=
   ts_key=
   ts_run=
   ts_ip=
@@ -715,17 +947,83 @@ main() {
   if [ -t 0 ]; then tty_src=/dev/fd/0; fi
   restore_pw_file=
   restore_tmp=
-
   download_owned=0
   download_pid=
-  trap cleanup EXIT
+  init_install_ui
+  trap 'finish_install "$?"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --help|-h) usage; exit 0 ;;
+      -v|--verbose) verbose=1; shift ;;
+      --deadline)
+        [ $# -ge 2 ] || die "--deadline needs a value: stop, nothing changed"
+        deadline=$2; shift 2 ;;
+      --deadline=*) deadline=${1#*=}; shift ;;
+      --pub)
+        [ $# -ge 2 ] || die "--pub needs a value: stop, nothing changed"
+        pub=$2; shift 2 ;;
+      --pub=*) pub=${1#*=}; shift ;;
+      --server-toml)
+        [ $# -ge 2 ] || die "--server-toml needs a value: stop, nothing changed"
+        server_toml_file=$2; shift 2 ;;
+      --server-toml=*) server_toml_file=${1#*=}; shift ;;
+      --tailscale-authkey-file)
+        [ $# -ge 2 ] || die "--tailscale-authkey-file needs a value: stop, nothing changed"
+        ts_authkey_file=$2; shift 2 ;;
+      --tailscale-authkey-file=*) ts_authkey_file=${1#*=}; shift ;;
+      --tailscale-login-server)
+        [ $# -ge 2 ] || die "--tailscale-login-server needs a value: stop, nothing changed"
+        ts_login_server=$2; shift 2 ;;
+      --tailscale-login-server=*) ts_login_server=${1#*=}; shift ;;
+      --hostname)
+        [ $# -ge 2 ] || die "--hostname needs a value: stop, nothing changed"
+        hostname_override=$2; hostname_explicit=1; shift 2 ;;
+      --hostname=*) hostname_override=${1#*=}; hostname_explicit=1; shift ;;
+      --restore)
+        [ $# -ge 2 ] || die "--restore needs a value: stop, nothing changed"
+        restore_repo=$2; shift 2 ;;
+      --restore=*) restore_repo=${1#*=}; shift ;;
+      --allow-unjoined) allow_unjoined=1; shift ;;
+      --reboot) do_reboot=1; shift ;;
+      --no-reboot) do_reboot=0; shift ;;
+      -*)
+        usage >&2; die "unknown option: $1: stop, nothing changed" ;;
+      *)
+        if [ "$positional_deadline" -eq 0 ] && [[ $1 =~ ^[1-9][0-9]*$ ]]; then
+          deadline=$1; positional_deadline=1; shift
+        else
+          usage >&2; die "unexpected argument: $1: stop, nothing changed"
+        fi
+        ;;
+    esac
+  done
+
+  [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "deadline must be a positive integer: stop, nothing changed"
+  [ -n "$pub" ] || die "download address is empty: stop, nothing changed"
+  if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
+    die "hostname is empty: stop, nothing changed"
+  fi
+  if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
+    die "--server-toml cannot be combined with --restore: stop, nothing changed"
+  fi
+  if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
+    die "server.toml file not readable: $server_toml_file: stop, nothing changed"
+  fi
+  start_install_log
+  step "preflight checks"
+  progress 0 "Check host"
+  host_arch=$(uname -m)
+  [ "$host_arch" = "@ARCH@" ] || die "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed"
+  cfg_name=server
+  if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
 
   install_preflight
   check_host_tailscaled
   check_tailscale_ready
-  [ "$(findmnt -no FSTYPE /)" = ext4 ] || { echo "disk is not ext4: stop, nothing changed"; exit 1; }
+  [ "$(findmnt -no FSTYPE /)" = ext4 ] || die "disk is not ext4: stop, nothing changed"
   check_grub_hook
   disk_ok /; disk_ok /boot/grub
   need=@NEED_GB@   # pack.sh fills in the seven @...@ values
@@ -738,25 +1036,31 @@ main() {
   fi
   check_disk_space "$need"
   [ ! -e /nix ] || [ -e /nix/unpacked ] || die "/nix exists already: stop, nothing changed"
+  step "install prerequisites"
+  progress 0 "Install prerequisites"
+  start_heartbeat
   ensure_prereqs curl python3 zstd ssh-keygen grub-editenv pgrep ip
+  stop_heartbeat
   if [ -n "$server_toml_file" ]; then read_config "$server_toml_file" >/dev/null; fi
   if [ -n "$restore_repo" ]; then
     if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
       [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
-        echo "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed" >&2; exit 1
+        die "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed"
       }
     elif [ -n "${RESTIC_PASSWORD:-}" ]; then
       :
     elif [ -t 0 ]; then
-      IFS= read -rs -p "Backup password: " restore_pw || restore_pw=
-      printf '\n' >&2
-      [ -n "$restore_pw" ] || { echo "backup password is empty: stop, nothing changed" >&2; exit 1; }
+      clear_progress
+      printf 'Backup password: ' >&"$install_stderr"
+      IFS= read -rs restore_pw || restore_pw=
+      printf '\n' >&"$install_stderr"
+      [ -n "$restore_pw" ] || die "backup password is empty: stop, nothing changed"
       restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
       chmod 600 "$restore_pw_file"
       printf '%s\n' "$restore_pw" > "$restore_pw_file"
       restore_pw=
     else
-      echo "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed" >&2; exit 1
+      die "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed"
     fi
   fi
 
@@ -765,14 +1069,18 @@ main() {
     if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ]; then
       restore_tmp=$(mktemp)
       chmod 0700 "$restore_tmp"
-      curl -fsS "$pub/restore.sh" -o "$restore_tmp" || { echo "download of restore.sh failed: stop, nothing changed" >&2; exit 1; }
+      curl -fsS "$pub/restore.sh" -o "$restore_tmp" || die "download of restore.sh failed: stop, nothing changed"
       restore_script=$restore_tmp
     fi
     if [ "$(sha256sum "$restore_script" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
-      echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
+      die "restore.sh checksum mismatch: stop, nothing changed"
     fi
   fi
+  progress 5 "Download and unpack system"
+  start_heartbeat
   download_system
+  stop_heartbeat
+  progress 55 "Prepare host configuration"
   sys=$(cat /nix/first-system); step "unpacked $(basename "$sys")"
   if ! src_dir=$(readlink -f "$sys/etc/vps/source") || [ ! -d "$src_dir" ] || [ ! -f "$src_dir/flake.nix" ]; then
     die "packed system source is missing: stop"
@@ -781,16 +1089,16 @@ main() {
   mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn /nixos /persist
   toml=/nixos/vps/server.toml.new
   if [ -n "$server_toml_file" ]; then
-    cp -- "$server_toml_file" "$toml" || { rm -f -- "$toml"; echo "copy of server.toml failed: stop" >&2; exit 1; }
+    cp -- "$server_toml_file" "$toml" || { rm -f -- "$toml"; die "copy of server.toml failed: stop"; }
   else
-    curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop"; exit 1; }
+    curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; die "download of server.toml failed: stop"; }
     if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
-      rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
+      rm -f -- "$toml"; die "server.toml checksum mismatch: stop"
     fi
   fi
   if [ -z "$restore_repo" ] && ! read_config "$toml" >/dev/null; then
     rm -f -- "$toml"
-    exit 1
+    die "server.toml validation failed: stop"
   fi
   rm -f /nixos/vps/disk.env
   mv -f -- "$toml" /nixos/vps/server.toml
@@ -812,6 +1120,7 @@ main() {
     chmod 644 "$keydir/host_ed25519.pub"
   fi
   step "copy network settings"
+  progress 60 "Copy network settings"
   python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s, sys
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
@@ -874,7 +1183,7 @@ P
   if [ -n "$restore_repo" ]; then
     step "restore data"
     if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
-    bash "$restore_script" "$restore_repo"
+    run_restore "$restore_script" "$restore_repo"
   fi
   config=$(read_config /nixos/vps/server.toml)
   ts_host=${hostname_override:-${config%%$'\n'*}}
@@ -882,13 +1191,17 @@ P
   toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
   if [ "$toml_sha" != "@TOML_SHA256@" ]; then
     step "build system with custom or restored server.toml"
-    echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
+    progress 65 "Build NixOS"
+    if [ "$verbose" -eq 1 ]; then
+      echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
+    fi
     ensure_nix_build_users
+    local rebuilt rc=0
     rebuilt=$(
       NIX_CONFIG="" \
       NIX_REMOTE=local \
       NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
-      "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
+      run_nix_build 90 "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
         --no-link --print-out-paths --no-write-lock-file \
         --option sandbox true \
         --option sandbox-fallback true \
@@ -896,10 +1209,17 @@ P
         --option substituters "https://cache.nixos.org $pub/channel" \
         "path:$src_dir#nixosConfigurations.${cfg_name}.config.system.build.toplevel" \
         --override-input settings path:/nixos/vps/server.toml
-    ) || { echo "rebuild with custom or restored server.toml failed: stop" >&2; exit 1; }
-    [ -n "$rebuilt" ] && [ -x "$rebuilt/init" ] || { echo "rebuild with custom or restored server.toml produced no system: stop" >&2; exit 1; }
+    ) || rc=$?
+    case $rc in
+      0) ;;
+      130|143) exit "$rc" ;;
+      *) die "rebuild with custom or restored server.toml failed: stop" ;;
+    esac
+    rebuilt=$(printf '%s\n' "$rebuilt" | tail -n 1)
+    [ -n "$rebuilt" ] && [ -x "$rebuilt/init" ] || die "rebuild with custom or restored server.toml produced no system: stop"
     sys=$rebuilt
   fi
+  progress 90 "Stage trial system"
   [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_sha" ] ||
     die "server.toml changed during the build. Retry with the final settings."
   mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots
@@ -921,6 +1241,7 @@ P
   printf 'UUID=%s\nGRUBDIR=/run/vps/disk/boot/grub\nPARAMS="%s"\n' "$uuid" "$params" > /nixos/vps/disk.env
   join_host_tailscale "$sys" "$ts_host"
   step "boot entry"
+  progress 96 "Arm trial boot"
   TRIAL=install DEADLINE=$deadline "$sys/sw/bin/vps-boot" "$sys" trial
   grub-editenv /boot/grub/grubenv set vps_try=1; sync
   post_install_summary "$backup_configured"
