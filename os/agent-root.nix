@@ -46,24 +46,23 @@ let
   activeGcc = if config.vps.release.tuned_gcc then pkgs.vps.gcc else pkgs.gcc;
   agentTools = pkgs.buildEnv {
     name = "agent-tools";
-    paths =
-      [
-        apt
-        firstUse
-        (plain "sudo")
-        (plain "systemctl")
-        (plain "service")
-        (plain "journalctl")
-        (plain "ldd")
-        pkgs.vps.blood
-        pkgs.vps.screens
-        pkgs.vps.sh
-        (pkgs.vps.ccFront activeGcc)
-        (pkgs.runCommand "apt-names" { }
-          "mkdir -p $out/bin; for n in apt-get apt-cache dpkg dpkg-query add-apt-repository apt-key apt-mark update-alternatives dpkg-reconfigure; do ln -s ${apt}/bin/apt $out/bin/$n; done"
-        )
-      ]
-      ++ pkgs.vps.fastAgentCore;
+    paths = [
+      apt
+      firstUse
+      (plain "sudo")
+      (plain "systemctl")
+      (plain "service")
+      (plain "journalctl")
+      (plain "ldd")
+      pkgs.vps.blood
+      pkgs.vps.screens
+      pkgs.vps.sh
+      (pkgs.vps.ccFront activeGcc)
+      (pkgs.runCommand "apt-names" { }
+        "mkdir -p $out/bin; for n in apt-get apt-cache dpkg dpkg-query add-apt-repository apt-key apt-mark update-alternatives dpkg-reconfigure; do ln -s ${apt}/bin/apt $out/bin/$n; done"
+      )
+    ]
+    ++ pkgs.vps.fastAgentCore;
     postBuild = ''
       test -s ${pkgs.vps.glibcWithGconvCache}/lib/gconv/gconv-modules.cache
       "$out/bin/bash" -c true
@@ -274,6 +273,15 @@ let
               raise SystemExit(f"agent: bind source {path} is missing or unsafe: {error}")
 
 
+      def mounted(path):
+          with open("/proc/self/mountinfo", encoding="utf-8") as info:
+              for line in info:
+                  fields = line.split()
+                  if len(fields) > 4 and fields[4] == path:
+                      return True
+          return False
+
+
       def open_nofollow(path):
           if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
               raise SystemExit(f"agent: refusing bind source {path}")
@@ -303,16 +311,17 @@ let
       for bind in binds:
           source = bind["from"]
           target = bind["to"]
+          mount_target = os.path.realpath(target)
           descriptor = open_nofollow(source)
           try:
-              if subprocess.run(["mountpoint", "-q", target]).returncode == 0:
+              if mounted(mount_target):
                   continue
               result = subprocess.run(
-                  ["mount", "-c", "-i", "--bind", f"/proc/self/fd/{descriptor}", target],
+                  ["mount", "-c", "-i", "--bind", f"/proc/self/fd/{descriptor}", mount_target],
                   pass_fds=(descriptor,),
               )
               if result.returncode != 0:
-                  raise SystemExit(f"agent: could not bind {source} to {target}")
+                  raise SystemExit(f"agent: could not bind {source} to {mount_target}")
           finally:
               os.close(descriptor)
       PY

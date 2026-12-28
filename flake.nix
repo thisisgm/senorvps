@@ -70,7 +70,7 @@
         server = server [ ];
         container = server [ ./os/container.nix ];
       };
-      packages.${system} = pkgs.vps;
+      packages.${system} = lib.filterAttrs (_: lib.isDerivation) pkgs.vps;
       checks.${system} = import ./os/checks.nix { inherit self pkgs; };
       formatter.${system} = pkgs.nixfmt-tree;
       devShells.${system}.default = pkgs.mkShellNoCC {

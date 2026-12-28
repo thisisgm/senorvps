@@ -470,8 +470,7 @@ in
       silent = true;
     };
     virtualisation.containers.registries.settings.unqualified-search-registries = [ "docker.io" ];
-    virtualisation.containers.storage.settings.storage.options.overlay.mountopt =
-      "nodev,metacopy=on";
+    virtualisation.containers.storage.settings.storage.options.overlay.mountopt = "nodev,metacopy=on";
     fonts = {
       fontconfig.enable = true;
       packages = with pkgs; [
