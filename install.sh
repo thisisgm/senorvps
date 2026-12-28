@@ -91,6 +91,7 @@ NIX_BIN=
 workdir=
 toml_tmp=
 toml_src=
+toml_validation_deferred=0
 restore_script=
 restore_pw_file=
 ts_pid=
@@ -414,21 +415,15 @@ toml_escape() {
   printf '%s' "$s"
 }
 
-validate_toml_file() {
-  local file=$1 require_release_key=${2:-0}
-  [ -r "$file" ] || die "server.toml is not readable: $file"
-  if ! command -v python3 >/dev/null 2>&1; then
-    [ "$require_release_key" -eq 0 ] || die "python3 is required to check updates.channel: stop, nothing changed"
-    return 0
-  fi
-  python3 - "$file" "$require_release_key" <<'PY' || die "server.toml validation failed: $file"
-import re, sys
+check_toml_file() {
+  python3 - "$@" <<'PY'
+import ipaddress, re, sys
 
 def bad(message):
     print("server.toml: " + message, file=sys.stderr)
     sys.exit(1)
 
-path = sys.argv[1]
+path, check, *args = sys.argv[1:]
 try:
     import tomllib
 except ImportError:
@@ -546,6 +541,16 @@ try:
 except (OSError, ValueError) as exc:
     bad("cannot parse TOML: " + str(exc))
 
+if check == "has-string":
+    section, key = args
+    table = data.get(section, {})
+    value = table.get(key) if isinstance(table, dict) else None
+    sys.exit(0 if isinstance(value, str) and value else 1)
+
+for table in ("admin", "agents", "updates", "backup", "fleet", "hosts"):
+    if table in data and not isinstance(data[table], dict):
+        bad(f"{table} must be a table")
+
 name = data.get("name")
 if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$", name):
     bad("name is missing or invalid")
@@ -553,7 +558,7 @@ tz = data.get("timezone", "UTC")
 if not isinstance(tz, str) or not re.match(r"^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$", tz) or ".." in tz:
     bad("timezone is invalid")
 admin = data.get("admin", {})
-keys = admin.get("ssh_keys") if isinstance(admin, dict) else None
+keys = admin.get("ssh_keys")
 if not isinstance(keys, list) or not keys:
     bad("admin.ssh_keys needs at least one key")
 key_re = re.compile(r"(^|[ \t])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[ \t]+[A-Za-z0-9+/]+={0,3}([ \t].*)?$")
@@ -561,73 +566,108 @@ for key in keys:
     if not isinstance(key, str) or "\n" in key or "\r" in key or not key_re.search(key):
         bad("admin.ssh_keys contains an invalid key")
 agents = data.get("agents", {})
-if isinstance(agents, dict):
-    root = agents.get("root", False)
-    if not isinstance(root, bool):
-        bad("agents.root must be true or false")
-    t3 = agents.get("t3_first", "")
-    if not isinstance(t3, str) or not re.match(r"^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$", t3):
-        bad("agents.t3_first is invalid")
+root = agents.get("root", False)
+if not isinstance(root, bool):
+    bad("agents.root must be true or false")
+t3 = agents.get("t3_first", "")
+if not isinstance(t3, str) or not re.match(r"^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$", t3):
+    bad("agents.t3_first is invalid")
 updates = data.get("updates", {})
-if isinstance(updates, dict):
-    channel = updates.get("channel", "")
-    ukeys = updates.get("keys", [])
-    if not isinstance(channel, str) or not re.match(r"^$|^(https?|file)://[^\s'\"]+$", channel):
-        bad("updates.channel is invalid")
-    if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
-        bad("updates.keys is invalid")
-    if channel and not ukeys:
-        bad("updates.channel requires at least one public key in updates.keys")
-    if channel and sys.argv[2] == "1":
-        bad("updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed")
+channel = updates.get("channel", "")
+ukeys = updates.get("keys", [])
+if not isinstance(channel, str) or not re.match(r"^$|^(https?|file)://[^\s'\"]+$", channel):
+    bad("updates.channel is invalid")
+if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
+    bad("updates.keys is invalid")
+if channel and not ukeys:
+    bad("updates.channel requires at least one public key in updates.keys")
+if channel and args[0] == "1":
+    bad("updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed")
 backup = data.get("backup", {})
-if isinstance(backup, dict):
-    dest = backup.get("to", "")
-    if not isinstance(dest, str) or "\n" in dest or "\r" in dest:
-        bad("backup.to is invalid")
-    if re.match(r".*://[^/@]*:[^/@]*@.*", dest):
-        bad("backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=...")
+dest = backup.get("to", "")
+if not isinstance(dest, str) or "\n" in dest or "\r" in dest:
+    bad("backup.to is invalid")
+if re.match(r".*://[^/@]*:[^/@]*@.*", dest):
+    bad("backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=...")
+
+def valid_peer(peer):
+    match = re.fullmatch(r"(\[[0-9A-Fa-f:]+\]|[^:]+)(?::([1-9][0-9]{0,4}))?", peer)
+    if not match:
+        return False
+    host, port = match.groups()
+    if port and int(port) > 65535:
+        return False
+    try:
+        if host.startswith("["):
+            ipaddress.IPv6Address(host[1:-1])
+            return True
+        if re.fullmatch(r"[0-9.]+", host):
+            return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
+    if host.endswith("."):
+        host = host[:-1]
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    return (len(host) <= 253 and re.fullmatch(rf"{label}(?:\.{label})*", host) is not None
+            and not host.rsplit(".", 1)[-1].isdigit())
+
 fleet = data.get("fleet", {})
-if isinstance(fleet, dict):
-    slot = fleet.get("slot", 0)
-    if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0 or slot > 6:
-        bad("fleet.slot must be between 0 and 6")
-    fpeers = fleet.get("peers", [])
-    if not isinstance(fpeers, list) or any(not isinstance(p, str) for p in fpeers):
-        bad("fleet.peers must be a list of strings")
+slot = fleet.get("slot", 0)
+if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0 or slot > 6:
+    bad("fleet.slot must be between 0 and 6")
+fpeers = fleet.get("peers", [])
+if not isinstance(fpeers, list) or any(not isinstance(p, str) for p in fpeers):
+    bad("fleet.peers must be a list of strings")
+for peer in fpeers:
+    if not valid_peer(peer):
+        bad(f"fleet.peers contains an invalid peer: {peer!r}")
 PY
 }
 
-toml_has_backup() {
-  local file=$1
-  python3 - "$file" <<'PY'
-import re, sys
-path = sys.argv[1]
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
-if tomllib is not None:
-    try:
-        with open(path, "rb") as fh:
-            data = tomllib.load(fh)
-    except Exception:
-        sys.exit(1)
-    backup = data.get("backup", {})
-    dest = backup.get("to", "") if isinstance(backup, dict) else ""
-    sys.exit(0 if isinstance(dest, str) and dest else 1)
-in_backup = False
-for raw in open(path, encoding="utf-8"):
-    line = raw.strip()
-    if line.startswith("["):
-        in_backup = line == "[backup]"
-        continue
-    if in_backup:
-        m = re.match(r'^to\s*=\s*"((?:[^"\\]|\\.)*)"\s*(#.*)?$', line)
-        if m:
-            sys.exit(0 if m.group(1) else 1)
-sys.exit(1)
-PY
+toml_has_string() {
+  local file=$1 table=$2 key=$3
+  if command -v python3 >/dev/null 2>&1; then
+    check_toml_file "$file" has-string "$table" "$key"
+    return
+  fi
+  # Recognize simple TOML strings during preflight. Validate fully after installing Python.
+  awk -v table="$table" -v key="$key" -v sq="'" '
+    BEGIN {
+      table = "(" table "|\"" table "\"|" sq table sq ")"
+      key = "(" key "|\"" key "\"|" sq key sq ")"
+      header = "^\\[[[:space:]]*" table "[[:space:]]*\\][[:space:]]*(#.*)?$"
+      entry = "^" key "[[:space:]]*=[[:space:]]*"
+      dotted = "^" table "[[:space:]]*\\.[[:space:]]*"
+      literal = "^" sq "[^" sq "]+" sq "[[:space:]]*(#.*)?$"
+    }
+    { sub(/^[[:space:]]*/, "") }
+    /^#/ { next }
+    /^\[/ { in_table = ($0 ~ header); seen_table = 1; next }
+    in_table || (!seen_table && sub(dotted, "")) {
+      if (sub(entry, "") && ($0 ~ /^"([^"\\]|\\.)+"[[:space:]]*(#.*)?$/ || $0 ~ literal)) {
+        found = 1
+        exit
+      }
+    }
+    index($0, "\"\"\"") || index($0, sq sq sq) { exit }
+    END { exit !found }
+  ' < "$file"
+}
+
+toml_has_channel() { toml_has_string "$1" updates channel; }
+toml_has_backup() { toml_has_string "$1" backup to; }
+
+validate_toml_file() {
+  local file=$1 require_release_key=${2:-0}
+  [ -r "$file" ] || die "server.toml is not readable: $file"
+  if ! command -v python3 >/dev/null 2>&1; then
+    if [ "$require_release_key" -eq 1 ] && toml_has_channel "$file"; then
+      die "updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed"
+    fi
+    toml_validation_deferred=1
+    return 0
+  fi
+  check_toml_file "$file" validate "$require_release_key" || die "server.toml validation failed: $file"
 }
 
 write_restore_bootstrap_toml() {
@@ -1013,6 +1053,10 @@ direct_install() {
     esac
   fi
   ensure_prereqs
+  if [ "$toml_validation_deferred" -eq 1 ]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required to validate server.toml"
+    validate_toml_file "$toml_src" "$require_release_key"
+  fi
   ensure_nix
   mkdir -p /nixos/vps/network /nixos/vps/update /nixos/var/lib/vps/ssh /nixos/var/lib/tailscale /nixos/var/log /nixos/etc
   if [ ! -e /persist ]; then ln -sfn /nixos /persist; fi
@@ -1288,7 +1332,7 @@ fi
 if ! [[ $deadline =~ ^[1-9][0-9]*$ ]]; then
   die "deadline must be a positive integer: $deadline"
 fi
-if [ -n "$ts_authkey_file" ] && [ ! -r "$ts_authkey_file" ]; then
+if [ -z "$dry_run" ] && [ -n "$ts_authkey_file" ] && [ ! -r "$ts_authkey_file" ]; then
   die "Tailscale auth key file not readable: $ts_authkey_file"
 fi
 if [ -n "$ts_login_server" ] && ! valid_token "$ts_login_server"; then

@@ -75,8 +75,10 @@ in
           if [ -d "${scriptFiles}/$d" ]; then find "${scriptFiles}/$d" -name '*.sh' -exec shellcheck -S warning {} +; fi
         done
         shellcheck -s bash -S warning ${scriptFiles}/os/agent/*.sh
-        shellcheck -s bash -S warning "${scriptFiles}/install.sh"
-        bash -n "${scriptFiles}/install.sh"
+        if [ -f "${scriptFiles}/install.sh" ]; then
+          shellcheck -s bash -S warning "${scriptFiles}/install.sh"
+          bash -n "${scriptFiles}/install.sh"
+        fi
         if [ -f "${scriptFiles}/host/install.sh" ]; then
           rendered=install.rendered.sh
           sed \
