@@ -4,7 +4,9 @@
 
 You need a Tailscale account (the free tier works), the Tailscale client on your computer or phone, and a working SSH public key.
 
-Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). We recommend 2 GB RAM or more and tested on 8 GB. The root filesystem must be ext4 with at least 10 GB free. The installer needs a readable, nonempty `/boot/grub/grub.cfg` that sources `custom.cfg`. If the hook is missing, enable `/etc/grub.d/41_custom` and run `sudo update-grub`. The root and GRUB filesystems need plain block devices. The installer rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
+Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). ARM64 supports native packages and local `.deb` files. Automatic apt installs and Chromium provisioning require `x86_64`, and a fresh ARM64 boot still needs live testing.
+
+We recommend 2 GB RAM or more and tested on 8 GB. The root filesystem must be ext4 with at least 10 GB free. The installer needs a readable, nonempty `/boot/grub/grub.cfg` that sources `custom.cfg`. If the hook is missing, enable `/etc/grub.d/41_custom` and run `sudo update-grub`. The root and GRUB filesystems need plain block devices. The installer rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
 
 Keep the provider console open to watch the reboot. The console is view-only on the new system because password login is disabled. Your existing SSH session will drop at reboot. The new system accepts SSH over Tailscale only. You can join Tailscale through interactive approval or a protected auth key file. If the old OS already runs Tailscale, plan access before stopping its daemon so the installer can enroll the new system separately.
 
@@ -52,7 +54,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The same preview works for a restore bootstrap, but the real restore supplies its own config from the snapshot.
+Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). Restore generates its own temporary bootstrap configuration and uses the snapshot's `server.toml`. Do not combine `--restore` with `--server-toml`.
 
 ## Flags
 
@@ -63,14 +65,16 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--name <name>` | Sets the server name. Defaults to a sanitized short hostname. |
 | `--timezone <zone>` | Sets the time zone, detected from the host if possible. Falls back to `UTC`. |
 | `--ssh-key <key>` | Adds a public key. Repeat for each key. An explicit list disables autodetection. |
+| `--ssh-keys-file <path>` | Reads bare public keys, one per line. Can be combined with `--ssh-key`. An explicit list disables autodetection. |
 | `--agent-root` | Lets agents use `sudo` as root. Default is off. |
-| `--t3-first <version>` | Sets `agents.t3_first`. A version pins the first install. An empty value (`""`) installs the latest T3 Code release. T3 Code updates itself after that. |
+| `--t3-first <version>`, `--t3-version <version>` | Sets `agents.t3_first`. A version pins the first install. An empty value (`""`) installs the latest T3 Code release. T3 Code updates itself after that. |
 | `--channel <url>` | Sets the optional release channel URL (`https://`, `http://`, or `file://`). |
-| `--channel-key <key>` | Adds the channel's public Nix cache key to generated TOML. |
+| `--channel-key <key>` | Sets the channel's public Nix cache key in generated TOML. If repeated, only the last value is kept. |
 | `--release-key <key>` | Saves the public Minisign verification key for direct installs with a channel. |
 | `--backup-to <repo>` | Sets an optional restic repository URL or path. Use a location without spaces or credentials. |
 | `--fleet-slot <0..6>` | Sets the fleet's maintenance slot. Default `0`. |
 | `--fleet-peers <csv>` | Sets the comma-separated peer list. See [fleet setup](fleet.md#configure-each-host). |
+| `--fleet-peer <peer>` | Appends one peer to the list. Repeat to add more peers. |
 | `--server-toml <path>` | Uses an existing config and skips the wizard. You can still use `--dry-run` to validate a copy. |
 | `--pub <url>` | Uses the packed installer at `<url>/install.sh`. Requires a trusted SHA-256 on real installs. |
 | `--pub-sha256 <64-hex>` | Checks the downloaded packed installer against this trusted digest before running it. |
@@ -125,7 +129,9 @@ GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconf
 
 ## Add updates or backups later
 
-Run `sudoedit /persist/vps/server.toml` and then `sudo vps-update`. An install with no channel rebuilds edited settings from the current release's local source. An unchanged file is a no-op. To add signed updates, set `updates.channel` and `updates.keys`, and install the trusted public Minisign key separately at `/persist/vps/release.pub` before applying the change. Once the channel is active, leave it reachable during subsequent config edits. Check `sudo vps-status` after each change. Kernel changes can require a reboot, subject to the update and active-work delays.
+Run `sudoedit /persist/vps/server.toml` and then `sudo vps-update`. An install with no channel rebuilds edited settings from the current release's local source. An unchanged file is a no-op. To add signed updates, set `updates.channel` and `updates.keys`, and install the trusted public Minisign key separately at `/persist/vps/release.pub` before applying the change. Once the channel is active, leave it reachable during subsequent config edits. Check `sudo vps-status` after each change.
+
+Normal update reboots run at least 7 days apart. Urgent updates can reboot sooner. Once a restart is due, active T3 runs defer it until they finish or the deadline expires. The default defer limit is 7 days for a normal update reboot or T3 Code restart (`updates.max_defer_days`) and 24 hours for an urgent update reboot (`updates.urgent_defer_hours`).
 
 For backups, set `backup.to` to a restic location and add any backend credentials as described in the [secrets guide](secrets.md#backup-credentials). Backups run nightly by default. Use `sudo vps-backup` to start one now. Save the encryption key and any remote storage credentials off the host after the first successful backup, then run `sudo vps-ack-backup-key`.
 

@@ -1,40 +1,41 @@
-# Tool choices, tested 2026-12-27 against t3OS 0.0.8
+# Tool choices
 
-Rule: a tool replaces the usual one only if it is faster or more useful in our own test, and gives the same answers.
-Tested on one 12-core x86-64 server in a container limited to 6 cores. Times are medians. The scripts are in `tests/tools` and `tests/blood`.
+A tool replaces the usual one only if it is faster or more useful in our tests and gives the same answers.
+The original selection tests ran on 2026-12-27 against t3OS 0.0.8, in a container limited to 6 cores on a 12-core x86-64 server. Times are medians. The scripts are in `tests/tools` and `tests/blood`.
 
 ## In the system now
 
 | Tool | Job | Result |
 | --- | --- | --- |
 | agent-browser 0.45.1 (Apache-2.0) | Agent drives a web page | Fills a form right, two agents at once each in their own browser, closes itself when idle. Reads a page as 284 to 17,346 characters of buttons and fields |
-| kache (Apache-2.0) | Rust builds | A new folder of the same project: 8.1 s to 2.5 s with the packaged 2.3.0 (4.2 s to 0.3 s with 2.6.1). Right results after each kind of change tried. Editing the main program: about 0.1 s slower (measured with 2.6.1) |
+| kache 2.6.1 (Apache-2.0) | Rust builds | Reduced build time from 4.2 s to 0.3 s in a new copy of the same project. Editing the main program added about 0.1 s. All tested changes built correctly. |
 | mold (MIT) | Linking | On hand, not the default. 300-file C++ program: 276 ms to 42 ms. Fails with linker scripts and `-b binary`. No gain for Rust, which already uses LLD |
 | Blood 0.0.25: jq, fd, sort, diff, wc | Same names as usual | jq 221 to 14 ms, diff 154 to 9, wc 54 to 4, sort 46 to 11, fd 8.3 to 3.5 |
-| t3OS screens 0.0.8 | Private screens | Our patch still fits and it builds. Not yet run live in this version |
+| t3OS screens 0.0.8 | Private screens | Proven live in Releases 31 and 32. |
+| sccache | Optional build cache | Preinstalled since Release 31. kache remains the default `RUSTC_WRAPPER`. |
 
 - jq has a guard (`os/pkgs/jq-guard.c`): programs with dates, or loaded from a file, go to the usual jq, because Blood prints a wrong time zone offset (anomalyco/blood #3282).
 - kache would delete build folders whose source is gone. That is off: a service may still run a program from there.
 - agent-browser is not the nixpkgs one: 0.41.1 says "Done" and leaves a date field empty.
 
-## Taken out
+## Taken out in the 2026-12-27 tests
 
 | Tool | Why |
 | --- | --- |
 | Blood `sed` | `(sed 1q; cat) < file` loses the rest of the file without an error |
 | Blood `rg` | Level with ripgrep on searches, and `--vimgrep -U -r` prints the wrong text |
 
-## Tested and not taken
+## Tools skipped in the 2026-12-27 tests
 
 | Tool | Why not |
 | --- | --- |
 | Blood Browser 0.1.10 | Very fast (small page 8 ms, Chrome 134) and read 7 real pages with the same text as Chrome, give or take a word. But typing 12.99 submits 99, text over `maxlength` disappears, and two tabs lose each other's data. All without an error. Look again when upstream #411, #442 and #444 are closed |
 | Cua Driver 0.87.0 | Works: reads and fills a desktop window by name, one screen per agent. In a Chrome window it read the page but refused to type in the background. Adds 9,000 characters to each chat beside the screen tool we have. Worth building into our own screen tool later |
-| sccache 0.23.0 | Second build 2.6 s, kache 0.2 s |
+| sccache 0.23.0 as the default Rust cache | Second build 2.6 s, kache 0.2 s |
 | scc, blood-loc | Same counts as tokei. scc 36 ms, tokei 46, blood-loc 56: not worth another name |
-| ripgrep 16 | Not faster than 15 here |
+| ripgrep 16.0.0 for speed | Slower than 15.2 in this test. Release 19 pinned 16.0.0. |
 
-## Not tested, not now
+## Tools deferred as of 2026-12-27
 
 | Tool | Replaces | Why not |
 | --- | --- | --- |
@@ -45,13 +46,12 @@ Tested on one 12-core x86-64 server in a container limited to 6 cores. Times are
 | gush, bpip | npm, pip | Days old. pnpm, bun and uv are already fast |
 | Lightpanda | Headless Chrome | No pixel layout, so no real screenshots. AGPL-3.0 |
 
-## Newest versions against newest rivals, release 19
+## Tool versions and benchmarks in Release 19
 
-Nix packages trail the makers by days to weeks, so from release 17 on these come straight from their makers, pinned by checksum in
-`os/pkgs/newest.json`. `host/newest.sh` writes that file before each release: ripgrep 16.0.0, yq 4.55.1, kache 2.6.1, ast-grep 0.51.4,
-delta 0.25.0, just 1.60.0, lazygit 0.69.0, Compose 5.8.1, ShellCheck 0.12.0, uv 0.14.0, mold 3.1.0, pnpm 12.31.0, gh 2.108.0, crun 1.32,
-Bun 1.5.0. Git 2.98.0 is built from its source. Everything else keeps the Nix version, for example ffmpeg 9.0.2 (newest 9.1),
-ImageMagick 7.1.2-36 (-39), libvips 8.18.7 (8.19.0), tmux 3.8 (3.8a).
+Since Release 17, selected tools have used upstream releases pinned by checksum in `os/pkgs/newest.json`. `host/newest.sh` refreshes the pins.
+Release 19 pinned ripgrep 16.0.0, yq 4.55.1, kache 2.6.1, ast-grep 0.51.4, delta 0.25.0, just 1.60.0, lazygit 0.69.0,
+Compose 5.8.1, ShellCheck 0.12.0, uv 0.14.0, mold 3.1.0, pnpm 12.31.0, gh 2.108.0, crun 1.32, and Bun 1.5.0. It built Git 2.98.0 from source
+and kept the nixpkgs versions of ffmpeg (9.0.2), ImageMagick (7.1.2-36), libvips (8.18.7), and tmux (3.8).
 
 Median ms, scripts `field4.py` and `field5.py`, ours in **bold**.
 
@@ -62,14 +62,14 @@ Median ms, scripts `field4.py` and `field5.py`, ours in **bold**.
 | JSON, print all | **Blood jq 164**, qj 249, succinctly 440, jq 1361 | First |
 | YAML, T3's lock file | succinctly 22, **yq 144** | Second. succinctly printed other text than yq for 2 of 712 values in 260 real files (comments only) and for one merge of two files, so it is not a drop-in yet |
 | Link 200 C++ files | **mold 3.1.0 104**, wild 0.11.0 125, mold 3.0.0 132 | First since mold 3.1.0 |
-| Search code | **ripgrep 16 201** (15.2: 184), ugrep 299 | First |
+| Search code | **ripgrep 16.0.0 201**, ripgrep 15.2 184, ugrep 299 | Second |
 | `git status`, T3's code | **Git 2.98.0 195**, gitoxide 0.62 207 | First |
 | `git status`, 40,000 files | 325 without, **158 with `core.untrackedCache`** | On for everyone |
 | Count code lines | **tokei 574**, scc 4.1 937 | First |
 | npm packages, stored | **Bun 1.5.0 473, pnpm 12.31 855** (12.9: 1815) | First |
 | Shrink a 24 megapixel photo | **libvips 294**, GraphicsMagick 535, ImageMagick 849 | libvips added beside ImageMagick, and agents are told |
 
-## Browsers
+## Browser tests on 2026-12-27
 
 One agent job, fresh browser each time: open an app, read 2,000 items, fill and send a form, take a screenshot (`flows.mjs`).
 
@@ -101,7 +101,7 @@ Scripts: `tests/tools/field.py`, `field2.sh`, `field3.sh`. Ours is in **bold**.
 | YAML | **yq 132**, dasel 165. jaq 47 | jaq is faster, but gave another answer than yq on the same file and is not a drop-in. yq stays |
 | Compress and unpack | **zstd 241**, pigz 356, gzip 1010 | zstd first. pigz added in release 16 for `.gz` |
 | Link 400 C++ files | wild 196, **mold 230**, lld 335, gold 1102, the usual 1788 | mold second by 34 ms. The usual one stays the default, because mold fails with linker scripts |
-| Compile again, C++ | ccache 278, sccache 361, no cache 19,939 | Neither is in the system: the first build gets 16 to 27% slower. For Rust, kache is in |
+| Compile again, C++ | ccache 278, sccache 361, no cache 19,939 | Release 15 shipped without either cache because they slowed the first build by 16 to 27%. Rust used kache. |
 | Install npm packages, warm | **bun 135, pnpm 345**, yarn 1536, npm 3393 | First |
 | Install Python packages, warm | **uv 349**, pip 8060 | First |
 | JavaScript start | **bun 14**, deno 41, **Node 24 45**, Node 26 54 | First. The official Node programs, not the nixpkgs ones |

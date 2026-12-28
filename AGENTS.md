@@ -6,7 +6,7 @@ Keep a provider console open to watch the first reboot. The console is view-only
 
 ## Check the host
 
-- Use a fresh Ubuntu or Debian VPS. Confirm `uname -m` reports `x86_64` or `aarch64` (ARM64).
+- Use a fresh Ubuntu or Debian VPS. Confirm `uname -m` reports `x86_64` or `aarch64` (ARM64). ARM64 supports native packages and local `.deb` files. Automatic apt installs and Chromium provisioning require `x86_64`, and a fresh ARM64 boot still needs live testing.
 - Run `findmnt -no SOURCE,FSTYPE /`, `lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS`, `df -h /`, and `sudo grep -n 'custom\.cfg' /boot/grub/grub.cfg`. Confirm that `grub.cfg` sources `custom.cfg`, normally through `/etc/grub.d/41_custom`. Require an ext4 root, plain block devices for root and GRUB, and at least 10 GB free. LVM, RAID, and dm-crypt layouts are unsupported.
 - Confirm a working SSH public key for the operator and tailnet access from their client. Use a readable, protected Tailscale auth key file on the target for unattended enrollment. In T3 Code, use masked `request_secret` with file delivery. Keep the auth key out of arguments, logs, and TOML.
 - Have `python3` on the machine running the dry run so the installer can validate TOML there.
@@ -51,7 +51,7 @@ Use only the settings below. Types and defaults come from [os/options.nix](os/op
 | `timezone` | Time zone name such as `UTC` or `Europe/Berlin`. Default `UTC` in the schema; the wizard tries the existing zone first. |
 | `admin.ssh_keys` | Required nonempty array of single-line SSH public keys. The same keys can log in as `admin` and `agent`. |
 | `agents.root` | Boolean, default `false`. Set `true` only when the operator wants agent-wide root access. |
-| `agents.t3_first` | String. The schema default `""` installs the latest T3 Code release. A version pins the first install. T3 Code updates itself after that. |
+| `agents.t3_first` | String. `""` (default) installs the latest T3 Code release. Use `MAJOR.MINOR.PATCH` with optional alphanumeric suffix segments separated by dots or hyphens to pin the first install. T3 Code updates itself after that. |
 | `updates.window` | systemd calendar string, default `"04:00"`. |
 | `updates.channel` | HTTP, HTTPS, or file URL, or `""` (default) to leave the channel off. A channel needs public cache keys and a separate Minisign public key. |
 | `updates.keys` | Array of single-line Nix cache public keys, default `[]`. At least one is required with a channel. |

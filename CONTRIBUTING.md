@@ -3,6 +3,7 @@
 ## Layout
 
 - `flake.nix`, `flake.lock`: flake inputs, packages, checks, systems and the formatter, at the repository root.
+- `install.sh` runs the setup wizard and handles direct or packed installs.
 - `server.toml`: the few choices a person makes for one server. It is an input of the flake.
 - `os/`: NixOS modules, packages, agent scripts, package tables and the container test.
 - `host/`: installer, release, pack, publish and restore scripts.
@@ -58,6 +59,7 @@ system-features = nixos-test uid-range benchmark big-parallel
 Run ShellCheck at warning level over the shell scripts:
 
 ```sh
+shellcheck -s bash -S warning install.sh
 find host tests apt-tables -name '*.sh' -exec shellcheck -S warning {} +
 shellcheck -s bash -S warning os/agent/*.sh
 ```
@@ -66,14 +68,16 @@ shellcheck -s bash -S warning os/agent/*.sh
 
 ## Release
 
-Run these on the build or test server, not on a normal machine:
+Run these commands on the build or test server.
+
+Export `STATE_DIR` explicitly and use the same value for `host/release.sh` and `host/publish.sh`. Export `SRC_DIR` if the source checkout lives outside the default `$STATE_DIR/src`. The build needs the private Nix cache signing key at `$STATE_DIR/run/cache.sec`.
 
 - `bash host/newest.sh --write os/pkgs/newest.json` writes `os/pkgs/newest.json`, pinning the newest official programs and their checksums.
-- `host/release.sh <version> <break> <urgent> [kernel] [tuned_gcc]` copies `flake.nix`, `flake.lock`, `server.toml` and `os/`, sets `os/release.nix`, builds the system, runs the flake checks and writes the signed release to the channel. The optional fifth argument `tuned_gcc` is `true` or `false` (default `false`).
+- `host/release.sh <version> <break> <urgent> [kernel] [tuned_gcc]` copies `flake.nix`, `flake.lock`, `server.toml`, `os/`, and `host/restore.sh` from `SRC_DIR`. It sets `os/release.nix`, builds the system, runs the release checks, copies the signed cache to `$STATE_DIR/pub/channel`, and stages the signed manifest under `$STATE_DIR/rel`. The optional fifth argument `tuned_gcc` is `true` or `false` (default `false`).
+- `host/publish.sh <version>` reads the staged manifest and signature from the same `STATE_DIR`, publishes the versioned pair, advances `pub/channel/latest`, and updates the legacy manifest and signature.
 - `host/daily-release.sh` runs the next numbered release from `STATE_DIR` and `SRC_DIR`, skips unchanged sources, publishes immutable `pub/channel/releases/<v>.json{,.minisig}` through `host/publish.sh`, advances `pub/channel/latest`, updates legacy `pub/channel/release.json{,.minisig}`, then runs `PUBLISH_CMD` if set.
 - `.github/workflows/daily-update.yml` updates flake inputs and pinned tools daily and opens a pull request. `.github/workflows/release.yml` dispatches a signed release (with a `dry_run` input) and syncs it through `CHANNEL_SYNC_CMD` in the protected `release` environment.
 - `host/pack.sh` builds the first-install archive and the installer with its checksum, key and disk space requirement filled in.
-- `host/publish.sh <version>` makes a release the newest one in the channel.
 - `apt-tables/tables.sh <folder>` regenerates `os/tables/` from Ubuntu's `Contents-amd64` and `Packages` lists.
 
 ## Commits

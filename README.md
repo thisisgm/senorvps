@@ -10,14 +10,16 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/stack-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/stack-light.svg">
-    <img src="docs/images/stack-light.svg" width="193" height="24" alt="Built on NixOS for T3 Code">
+    <img src="docs/images/stack-light.svg" width="195" height="24" alt="Built on NixOS for T3 Code">
   </picture>
 </p>
 <p align="center"><a href="#install">Install</a> | <a href="#architecture">Architecture</a> | <a href="#benchmarks">Benchmarks</a> | <a href="#multi-server-fleet">Fleet</a> | <a href="#more">Docs</a> | <a href="AGENTS.md">AGENTS.md</a></p>
 
+SeñorVPS turns a fresh Ubuntu or Debian VPS from any provider with a supported disk layout into a private NixOS server for T3 Code. SSH and T3 Code HTTPS run over Tailscale only, with zero public TCP ports.
+
 ## Install
 
-You need a Tailscale account (the free tier works) and the Tailscale client on your computer or phone. Use a fresh Ubuntu or Debian VPS (`x86_64` or ARM64) with at least 10 GB free on a plain ext4 root disk and a [supported GRUB layout](docs/install.md#before-you-start). We recommend 2 GB RAM or more and tested on 8 GB.
+You need a Tailscale account (the free tier works) and the Tailscale client on your computer or phone. Use a fresh Ubuntu or Debian VPS (`x86_64` or ARM64) with at least 10 GB free on a plain ext4 root disk and a [supported GRUB layout](docs/install.md#before-you-start). ARM64 uses native packages and local `.deb` files. Automatic apt installs and Chromium provisioning require `x86_64`, and a fresh ARM64 boot still needs live testing. We recommend 2 GB RAM or more and tested on 8 GB.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | sudo bash
@@ -25,27 +27,29 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 On minimal Debian as `root`, run `apt-get update && apt-get install -y curl`, then use `| bash` in the command above.
 
-The wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional. For `agents.t3_first`, `""` installs the latest T3 Code release and a version pins the first install.
+The wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional.
 
 1. Check that the server has joined your tailnet, reboot, and connect with `ssh admin@<tailscale-ip>`.
 2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.
 3. If prompted, enable HTTPS and MagicDNS, then run `sudo vps-join`. Check `sudo vps-status` and, once T3 Code is ready, run `sudo -u agent -H /home/agent/.local/bin/t3 pair` to pair a browser or app.
 4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines).
 
-- **Tailscale-only access.** SSH and T3 Code HTTPS stay on the tailnet, and agents run without root by default.
+## What you get
+
+- **No public TCP ports.** SSH and T3 Code HTTPS work only over Tailscale. Agents run without root by default.
 - **Automatic memory and disk management.** `zswap`, a dynamic swapfile, `systemd-oomd` with `MemoryLow=512M` for T3 Code, Nix GC, T3 SQLite compaction, and cache and log cleanup.
 - **Ordinary Linux for agents.** Isolated `/usr`, `/opt`, `/srv`, and `/var/www`, Ubuntu-table `apt`, rootless Podman, headless Chrome, Playwright, and virtual screens.
-- **Faster CLI tools.** Blood `diff` (30.5x), `wc` (24.6x), `sort` (7.8x), `jq` (2.6x), and `fd` (2.5x) in tests, plus static `cc-front` and optional PGO GCC.
-- **Fewer tokens and live crash alerts.** In tests, `senormcp` cut shell calls by 60% and estimated tokens by 46%, with 0 environment probes. It flags OOM kills, failed units, low disk, and rollbacks.
+- **Faster CLI tools.** Blood `diff` (30.5x), `wc` (24.6x), `sort` (7.8x), `jq` (2.6x), and `fd` (2.5x) ran faster than t3OS 0.0.8 in tests. The system also includes static `cc-front` and optional PGO GCC.
+- **Fewer shell calls and live crash alerts.** In a Release 32 test against t3OS 0.0.8, three agents used 60% fewer shell calls and about 46% fewer estimated tokens (about 40% net including MCP setup). `senormcp` flags OOM kills, failed units, low disk, and rollbacks.
 - **Secrets stay out of Git.** `secretspec 0.22.0` works with T3 Code's masked `request_secret` flow.
-- **Automatic recovery.** Signed daily live updates preserve active T3 runs, bad SSH switches and boots roll back, restic backups run nightly when configured, and fleet health helps place new work.
+- **Automatic recovery.** Optional signed daily updates defer disruptive restarts until active T3 runs finish or the deadline expires (7 days normal, 24 hours urgent). Bad SSH switches and failed boots roll back automatically. Restic backups run nightly when configured.
 
 ## Architecture
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.svg">
-  <img src="docs/images/architecture-light.svg" alt="SeñorVPS architecture from install and boot to the agent environment and host maintenance">
+  <img src="docs/images/architecture-light.svg" alt="SeñorVPS architecture: Tailscale HTTPS with zero public TCP ports, T3 Code and senormcp in the agent mount namespace, and the declared NixOS host">
 </picture>
 
 See the [install guide](docs/install.md) and [NixOS design notes](docs/nix-way.md).
@@ -55,14 +59,14 @@ See the [install guide](docs/install.md) and [NixOS design notes](docs/nix-way.m
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/benchmarks-light.svg">
-  <img src="docs/images/benchmarks-light.svg" alt="Release 36 benchmark results against t3OS 0.0.8">
+  <img src="docs/images/benchmarks-light.svg" alt="SeñorVPS vs t3OS 0.0.8 benchmarks: Release 31/32 first-try tasks, Release 32 agent efficiency, and Release 36 command speeds">
 </picture>
 
 Release 36 leads in text tools, Git, and Node startup, ties in Python startup, GCC, and `rg`, and trails t3OS in Bash startup, warm `npm ci`, and Node CPU work. See the [comparison](docs/comparison.md#release-36-vs-t3os-008-3-round-interleaved-medians) and [tool choices](docs/tools.md).
 
 ## Tested failure modes
 
-All 10 live tests recovered as expected, including corrupt signatures, bad `server.toml`, a broken SSH update, and a broken initrd that fell back through GRUB in about 60 seconds. The [chaos tests](docs/chaos.md) also covered a `:9108` port conflict, encrypted backup and restore, and a job killed for running out of memory in 90 ms, with live MCP alerts.
+All 10 failure tests recovered as expected, including corrupt signatures, bad `server.toml`, a broken SSH update, and a broken initrd that fell back through GRUB in about 60 seconds. The [chaos tests](docs/chaos.md) also covered a `:9108` port conflict, encrypted backup and restore, and a job killed for running out of memory in 90 ms, with live MCP alerts.
 
 ## Multi-server fleet
 
@@ -71,7 +75,7 @@ Give each server a slot from 1 to 6 to stagger maintenance and list its peers in
 ```toml
 [fleet]
 slot = 1
-health_port = 9108
+peers = ["vps-2", "vps-3"]
 # Use slots 2 and 3 on the peers, up to slot 6.
 ```
 

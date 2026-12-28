@@ -54,20 +54,27 @@ Both installer invocations should exit nonzero. Run the archive case on a fresh 
 
 ### Hold the health port
 
-On a disposable test host with the default port, stop the health daemon so a local listener can claim the port. Use two terminals so the temporary listener can remain up during the switch.
+On a disposable test host with the default port, stop the health daemon so a local listener can claim the port. Publish a no-restart test release first.
 
 ```bash
 sudo systemctl stop vps-fleet-health.service
-sudo systemd-run --unit=health-port-test --property=RuntimeMaxSec=10min \
-  python3 -m http.server 9108 --bind ::
+sudo systemd-run --unit=health-port-test --uid=agent \
+  --property=RuntimeMaxSec=10min \
+  python3 -c 'import socket,time; s=socket.create_server(("127.0.0.1",9108)); time.sleep(590)'
+```
+
+Wait for `ss -ltn 'sport = :9108'` to show the loopback listener, then start the health daemon and apply the test release.
+
+```bash
 sudo systemctl start vps-fleet-health.service
 sudo vps-update
 sudo systemctl stop health-port-test.service
 systemctl show vps-fleet-health.service -p ActiveState -p NRestarts
-curl -fsS --max-time 2 http://127.0.0.1:9108/health
+curl -fsS --max-time 2 --retry 12 --retry-delay 1 --retry-connrefused \
+  http://127.0.0.1:9108/health
 ```
 
-Allow one retry interval for the listener to come back. For the drain test, verify the marker is absent before the test, stop `vps-drain.timer`, and verify `vps-drain.service` is inactive and no update is running. Use these commands on the disposable host, then restart the timer:
+For the drain test, verify the marker is absent before the test, stop `vps-drain.timer`, and verify `vps-drain.service` is inactive and no update is running. Use these commands on the disposable host, then restart the timer:
 
 ```bash
 sudo touch /persist/vps/update/reboot-pending
@@ -92,7 +99,18 @@ systemctl --user status live-oom-proof.service live-fail-proof.service
 The test units are expected to fail. Clean their failed state after checking notifications with `systemctl --user reset-failed live-oom-proof.service live-fail-proof.service`.
 
 - **MCP `2025-11-25`.** Initialize a legacy stdio session and leave it open. The watcher pushes a warning as a `notifications/message` event without waiting for a request. The live OOM event showed `delta: 1` and `observed_during_session: true`, with a suggestion to lower build or test concurrency. The failed unit generated a separate `unit_failed` warning.
-- **Handshake-less MCP `2026-07-28`.** Send a plain `ping` first to establish the baseline. After the OOM, a plain request stayed quiet. A request with `"_meta": {"io.modelcontextprotocol/logLevel": "warning"}` in its params received the warning before its JSON-RPC response. The request opts into logging. An idle session does not receive these pushes.
+- **Handshake-less MCP `2026-07-28`.** Send this request as one line to a fresh `senormcp` stdio session to establish the baseline. Leave the session open.
+
+  ```json
+  {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+  ```
+
+  After the OOM, send a new request in the same session with warning logging enabled. The warning arrives before the JSON-RPC response. An idle session receives no pushes.
+
+  ```json
+  {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/logLevel":"warning"}}}
+  ```
+
 - **Reconnect.** A fresh session's handshake instructions contained `RECENT INCIDENTS:` with the recent failed unit. The notice cleared after the failed state was reset. `server_info` exposes structured incidents for inspection. The cumulative OOM count alone does not create a new live warning when a client reconnects.
 
 The full protocol checks live in [os/pkgs/senormcp.nix](../os/pkgs/senormcp.nix).

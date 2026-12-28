@@ -25,14 +25,14 @@ Releases 22 to 36 were tested on the same Hetzner CPX32.
   `vps-swap`, 64 KiB mTHP `[always]` with 2 MiB `madvise`, byte-capped dirty writeback (`64M`/`256M`), `vm.page-cluster=0`,
   `vm.vfs_cache_pressure=50`, `tcp_wmem` 16 MiB and Linux 7.4 `tcp_rmem` 32 MiB, `rp_filter=2` with kernel security sysctls, `fstrim` on
   `/persist`, `noatime` normalization in `vps-boot` and `install.sh`, hierarchical `MemoryLow=512M` with `systemd-oomd`,
-  agent and T3 storage retention and disk watermark guard, Codex `allow_login_shell=false`, Git `checkout.workers=0`, Podman
+  agent and T3 storage retention and disk watermark guard, `allow_login_shell=false` for the agent client, Git `checkout.workers=0`, Podman
   `metacopy=on`, compiled C `cc-front` and `exec-shim`, `glibc` `gconv-modules.cache` for agent `bash`/`sed`/`grep`/`awk`, and batched `.deb`
   extraction.
 - Release 28: live-switched from Release 27 without restart, `user@1000` PID unchanged (`760 -> 760`), `vps-health` healthy, 0 failed units.
 - Release 29 (Wave 4): automated daily publisher pipeline (`host/newest.sh`, unified `os/pkgs/newest.json` for 18 tools, shared POSIX-locked
   immutable `host/publish.sh` with atomic `latest` pointer, `host/daily-release.sh`, SHA-pinned `daily-update.yml` and `release.yml`) and
   `senormcp` (MCP `2026-07-28` `server/discover` plus `io.modelcontextprotocol/skills`, legacy `2025-11-25`, and read-only tools) wired across
-  T3 Code, Claude, Codex, OpenCode, and universal on-disk skills. Live-switched 28 to 29 with `user@1000` uninterrupted; a second
+  T3 Code, other supported clients, and on-disk skills. Live-switched 28 to 29 with `user@1000` uninterrupted. A second
   `daily-release.sh` run skipped idempotently.
 - Release 30 (Wave 5): compact `senormcp` handshake `instructions` advertising preinstalled tools and MCP boundaries; one-command installer
   polish (`host/install.sh` plus `host/pack.sh` deriving `ARCH` from `$sys/system`, verified `restore.sh`, and single-user rebuild on custom or
@@ -80,7 +80,7 @@ Release 31 and Release 32 full battery proof on the Hetzner CPX32 test server:
 - 4-layer browser proof: `agent-browser`, headless Chrome, Playwright, and `agent-screen-mcp`; 0 MCP tool overlaps across `senormcp`,
   `desktop`, and `t3-code`.
 - `vps-t3-maintain`, `restic-backups-server`, `vps-fleet-health`, and `tests/host/download.sh` 5 of 5 passed cleanly.
-- 3-agent head-to-head of SenorVPS Release 32 against t3OS 0.0.8: -60% shell calls, -46% estimated tokens, and 0 against 10 exploratory env
+- 3-agent head-to-head of SeñorVPS Release 32 against t3OS 0.0.8: -60% shell calls, -46% estimated tokens, and 0 against 10 exploratory env
   probes. See the [agent benchmark](comparison.md#agent-token-and-tool-call-efficiency-release-32-2026-12-28).
 - Release 35 chaos battery: 10 of 10 failure modes recovered as expected, including live `break=ssh` rollback, real `break=boot` GRUB fallback,
   and kernel cgroup v2 OOM and failed-unit alerts to active `senormcp` sessions. See the [chaos tests](chaos.md).

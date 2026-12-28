@@ -26,7 +26,7 @@ The table shows the median in milliseconds from three interleaved rounds on the 
 | Node CPU work | 3038.6 | 2667.9 | 1.14x slower (Node 24 vs 26) |
 | Bash startup | 4.3 | 3.4 | 1.26x slower, down from 10 ms |
 
-Release 36 builds `cc-front` and `exec-shim` as static musl binaries. Compared with Release 32, `gcc --version` dropped from 3.7 to 2.9 ms and Python startup from 38.9 to 26.0 ms, effectively closing both gaps. Node startup improved to 44.8 ms. The Node CPU test used different major versions, so it measures the systems as shipped. The whole Lua build below is from the earlier tuned GCC test.
+Release 36 builds `cc-front` and `exec-shim` as static musl binaries. Compared with Release 32, `gcc --version` dropped from 3.7 to 2.9 ms and Python startup from 38.9 to 26.0 ms, effectively closing both gaps. Node startup improved to 44.8 ms. The upgraded test server kept Node 24 from an earlier install. Fresh servers install Node 26 by default, so the CPU result applies to the upgraded setup. The whole Lua build below is from the earlier tuned GCC test.
 
 ## Tasks
 Ordinary commands, each tried once as an agent would type it, without repairing anything.
@@ -38,7 +38,7 @@ Ordinary commands, each tried once as an agent would type it, without repairing 
 
 - Release 31 and Release 32 reruns scored 78 of 78 (0 failures).
 - The first run scored 77 of 78: first use of `cargo` while another task was halfway through installing Rust the official way. Ubuntu has the same gap.
-- One job of the real agent failed at first here, because OpenCode itself did not start when six started at once. It passed when repeated and in a later run of all six.
+- One agent job failed on the first run because its client failed to start when six launched together. It passed on retry and in a later run of all six.
 - On t3OS most failures are programs that are not installed yet, or `apt` without `sudo`. An agent there can fix those itself, which costs extra steps.
 
 ## Earlier speed baseline
