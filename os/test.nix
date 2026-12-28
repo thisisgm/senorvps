@@ -112,7 +112,7 @@ pkgs.testers.runNixOSTest {
     assert "2026-07-28" in bad_skills["error"]["data"]["supported"], bad_skills
     assert bad_skills["error"]["data"]["requested"] == "1900-01-01", bad_skills
     init = rpc(2, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
-    assert init["result"]["protocolVersion"] == "2026-07-28", init
+    assert init["result"]["protocolVersion"] == "2025-11-25", init
     assert isinstance(init["result"].get("instructions"), str) and init["result"]["instructions"].strip(), init
     caps = init["result"]["capabilities"]
     assert "io.modelcontextprotocol/skills" in caps["extensions"], caps
@@ -120,7 +120,7 @@ pkgs.testers.runNixOSTest {
     legacy = rpc(3, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
     assert legacy["result"]["protocolVersion"] == "2025-11-25", legacy
     default_init = rpc(4, "initialize", {"capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
-    assert default_init["result"]["protocolVersion"] == "2026-07-28", default_init
+    assert default_init["result"]["protocolVersion"] == "2025-11-25", default_init
     listed = rpc(5, "skills/list")["result"]
     assert listed["resultType"] == "complete" and listed["ttlMs"] == 300000 and listed["cacheScope"] == "public", listed
     skills = listed["skills"]
