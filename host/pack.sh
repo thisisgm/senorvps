@@ -34,17 +34,21 @@ echo "$sys" > /nix/first-system
 { for p in "${P[@]}"; do echo "${p#/}"; done; echo nix/registration; echo nix/first-system; } > /tmp/list
 nix shell nixpkgs#gnutar nixpkgs#zstd -c bash -euo pipefail -c 'tar -C / --owner=0 --group=0 -cf - -T /tmp/list | zstd -T8 -6 -q -f -o "$1"' _ "$PUB_DIR/system.tar.zst"
 cp "$src/server.toml" "$PUB_DIR/server.toml"
+install -m 755 "$SRC_DIR/host/restore.sh" "$PUB_DIR/restore.sh"
 # The installer carries the checksums, key, public address, architecture and space it needs, so only the installer itself has to be trusted
 sys_sha=$(sha256sum "$PUB_DIR/system.tar.zst" | cut -d' ' -f1)
 toml_sha=$(sha256sum "$PUB_DIR/server.toml" | cut -d' ' -f1)
+restore_sha=$(sha256sum "$PUB_DIR/restore.sh" | cut -d' ' -f1)
 [[ "$sys_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid system checksum: stop" >&2; exit 1; }
 [[ "$toml_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid server.toml checksum: stop" >&2; exit 1; }
+[[ "$restore_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid restore.sh checksum: stop" >&2; exit 1; }
 rel_key=$(cat "$PUB_DIR/release.pub")
 [ -n "$rel_key" ] || { echo "missing release key: stop" >&2; exit 1; }
 gb=$(( $(du -scB1M "${P[@]}" | tail -1 | cut -f1) / 1024 + 5 ))
 nix shell nixpkgs#gnused -c sed \
   -e "s|@SYSTEM_SHA256@|$sys_sha|g" \
   -e "s|@TOML_SHA256@|$toml_sha|g" \
+  -e "s|@RESTORE_SHA256@|$restore_sha|g" \
   -e "s|@RELEASE_KEY@|$rel_key|g" \
   -e "s|@NEED_GB@|$gb|g" \
   -e "s|@PUB_URL@|$PUB_URL|g" \

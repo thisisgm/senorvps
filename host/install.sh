@@ -26,12 +26,18 @@ Environment:
 EOF
 }
 
+join_required() {
+  echo "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing" >&2
+  exit 1
+}
+
 deadline=${DEADLINE:-900}
 pub=${SENORVPS_PUB_URL:-@PUB_URL@}
 server_toml_file=${SERVER_TOML_FILE:-}
 ts_authkey_file=${TS_AUTHKEY_FILE:-}
 ts_login_server=${TS_LOGIN_SERVER:-}
 hostname_override=${VPS_HOSTNAME:-}
+hostname_explicit=0
 restore_repo=${VPS_RESTORE_REPO:-}
 do_reboot=0
 allow_unjoined=0
@@ -63,8 +69,8 @@ while [ $# -gt 0 ]; do
     --tailscale-login-server=*) ts_login_server=${1#*=}; shift ;;
     --hostname)
       [ $# -ge 2 ] || { echo "--hostname needs a value: stop, nothing changed" >&2; exit 1; }
-      hostname_override=$2; shift 2 ;;
-    --hostname=*) hostname_override=${1#*=}; shift ;;
+      hostname_override=$2; hostname_explicit=1; shift 2 ;;
+    --hostname=*) hostname_override=${1#*=}; hostname_explicit=1; shift ;;
     --restore)
       [ $# -ge 2 ] || { echo "--restore needs a value: stop, nothing changed" >&2; exit 1; }
       restore_repo=$2; shift 2 ;;
@@ -86,6 +92,12 @@ done
 
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
 [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
+if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" != 1 ] && [ ! -t 0 ]; then
+  join_required
+fi
+if [ "$hostname_explicit" = 1 ] && [ -z "$hostname_override" ]; then
+  echo "hostname is empty: stop, nothing changed" >&2; exit 1
+fi
 if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
   echo "--server-toml cannot be combined with --restore: stop, nothing changed" >&2; exit 1
 fi
@@ -95,11 +107,6 @@ fi
 if [ -n "$ts_authkey_file" ] && [ ! -r "$ts_authkey_file" ]; then
   echo "Tailscale auth key file not readable: $ts_authkey_file: stop, nothing changed" >&2; exit 1
 fi
-restore_script=$(dirname "$0")/restore.sh
-if [ -n "$restore_repo" ] && [ ! -f "$restore_script" ]; then
-  echo "restore.sh not found next to install.sh: stop, nothing changed" >&2; exit 1
-fi
-
 host_arch=$(uname -m)
 [ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
 cfg_name=server
@@ -110,7 +117,9 @@ ts_pid=
 ts_key=
 ts_run=
 restore_pw_file=
+restore_tmp=
 cleanup(){
+  if [ -n "$restore_tmp" ]; then rm -f -- "$restore_tmp"; fi
   if [ -n "$restore_pw_file" ]; then rm -f -- "$restore_pw_file"; fi
   if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; fi
   if [ -n "$ts_pid" ] && kill -0 "$ts_pid" 2>/dev/null; then
@@ -219,9 +228,21 @@ disk_ok(){
   done <<< "$types"
 }
 disk_ok /; disk_ok /boot/grub
-need=@NEED_GB@   # pack.sh fills in the six @...@ values
+need=@NEED_GB@   # pack.sh fills in the seven @...@ values
 [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge $need ] || { echo "needs $need GB free: stop, nothing changed"; exit 1; }
 [ ! -e /nix ] || [ -e /nix/unpacked ] || { echo "/nix exists already: stop, nothing changed"; exit 1; }
+if [ -n "$restore_repo" ]; then
+  restore_script=$(dirname "$0")/restore.sh
+  if [ ! -f "$restore_script" ] || [ ! -r "$restore_script" ] || [ ! -x "$restore_script" ]; then
+    restore_tmp=$(mktemp)
+    chmod 0700 "$restore_tmp"
+    curl -fsS "$pub/restore.sh" -o "$restore_tmp" || { echo "download of restore.sh failed: stop, nothing changed" >&2; exit 1; }
+    if [ "$(sha256sum "$restore_tmp" | cut -d' ' -f1)" != "@RESTORE_SHA256@" ]; then
+      echo "restore.sh checksum mismatch: stop, nothing changed" >&2; exit 1
+    fi
+    restore_script=$restore_tmp
+  fi
+fi
 command -v zstd >/dev/null || { apt-get update -qq; apt-get install -y -qq zstd >/dev/null; }
 if [ -e /nix/unpacked ]; then step "system already here"; else step "download system"
   # Unpack beside its final place while the checksum is made. Nothing from it runs before the checksum is right.
@@ -245,17 +266,7 @@ else
   fi
 fi
 mv -f -- "$toml" /nixos/vps/server.toml
-if [ -n "$server_toml_file" ]; then
-  step "build system with custom server.toml"
-  built=$("$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build --offline --no-link --print-out-paths --no-write-lock-file "path:$sys/etc/vps/source#nixosConfigurations.${cfg_name}.config.system.build.toplevel" --override-input settings path:/nixos/vps/server.toml) || {
-    echo "rebuild with custom server.toml failed: stop" >&2; exit 1
-  }
-  [ -n "$built" ] && [ -x "$built/init" ] || { echo "rebuild with custom server.toml produced no system: stop" >&2; exit 1; }
-  sys=$built
-  ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
-fi
 echo '@RELEASE_KEY@' > /nixos/vps/release.pub
-sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
 tr -d '\n' < /etc/machine-id > /nixos/etc/machine-id; echo >> /nixos/etc/machine-id
 install -m 600 /etc/ssh/ssh_host_ed25519_key /nixos/var/lib/vps/ssh/host_ed25519; install -m 644 /etc/ssh/ssh_host_ed25519_key.pub /nixos/var/lib/vps/ssh/host_ed25519.pub
 step "copy network settings"
@@ -320,7 +331,33 @@ P
 if [ -n "$restore_repo" ]; then
   step "restore data"
   if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
-  if [ -x "$restore_script" ]; then "$restore_script" "$restore_repo"; else bash "$restore_script" "$restore_repo"; fi
+  bash "$restore_script" "$restore_repo"
+fi
+toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
+if [ "$toml_sha" != "@TOML_SHA256@" ]; then
+  step "build system with custom or restored server.toml"
+  if ! src_dir=$(readlink -f "$sys/etc/vps/source") || [ ! -d "$src_dir" ]; then
+    echo "packed system source is missing: stop" >&2; exit 1
+  fi
+  rebuilt=$(
+    NIX_REMOTE=local \
+    NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
+    "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
+      --no-link --print-out-paths --no-write-lock-file \
+      --option sandbox false \
+      --option build-users-group "" \
+      --option substituters "https://cache.nixos.org $pub/channel" \
+      "path:$src_dir#nixosConfigurations.${cfg_name}.config.system.build.toplevel" \
+      --override-input settings path:/nixos/vps/server.toml
+  ) || { echo "rebuild with custom or restored server.toml failed: stop" >&2; exit 1; }
+  [ -n "$rebuilt" ] && [ -x "$rebuilt/init" ] || { echo "rebuild with custom or restored server.toml produced no system: stop" >&2; exit 1; }
+  sys=$rebuilt
+  ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
+fi
+sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
+if [ "$hostname_explicit" = 1 ]; then
+  printf '%s\n' "$hostname_override" > /nixos/vps/tailscale-hostname
+  chmod 0644 /nixos/vps/tailscale-hostname
 fi
 if [ ! -e /nixos/vps/tailscale-joined ]; then
   if [ -n "$ts_authkey_file" ]; then
@@ -334,8 +371,7 @@ if [ ! -e /nixos/vps/tailscale-joined ]; then
   fi
 fi
 if [ ! -e /nixos/vps/tailscale-joined ] && [ "$allow_unjoined" -ne 1 ]; then
-  echo "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing" >&2
-  exit 1
+  join_required
 fi
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
 sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }

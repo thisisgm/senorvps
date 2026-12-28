@@ -47,6 +47,7 @@ in
           sed \
             -e 's|@SYSTEM_SHA256@|0000000000000000000000000000000000000000000000000000000000000000|g' \
             -e 's|@TOML_SHA256@|0000000000000000000000000000000000000000000000000000000000000000|g' \
+            -e 's|@RESTORE_SHA256@|0000000000000000000000000000000000000000000000000000000000000000|g' \
             -e 's|@RELEASE_KEY@|test-key|g' \
             -e 's|@NEED_GB@|1|g' \
             -e 's|@PUB_URL@|http://127.0.0.1:8099|g' \
@@ -57,6 +58,12 @@ in
             exit 1
           fi
           bash -n "$rendered"
+          while read -r placeholder; do
+            if ! grep -Fq -- "-e \"s|$placeholder|" "${scriptFiles}/host/pack.sh"; then
+              echo "pack.sh does not substitute $placeholder: stop" >&2
+              exit 1
+            fi
+          done < <(grep -oE '@[A-Z0-9_]+@' "${scriptFiles}/host/install.sh" | sort -u)
         fi
         touch $out
       '';

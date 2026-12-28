@@ -460,7 +460,9 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 # Like apt, an install of what is there already does not wait for other installs
-ready() { local p kind; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] && return; kind=$(row "$p" | cut -f2)
+ready() {
+  case $1 in ./* | /*) return 1 ;; esac
+  local p kind; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] && return; kind=$(row "$p" | cut -f2)
   case $kind in base) true ;; nix) check "$p" "$(row "$p" | cut -f4)" all ;; *) false ;; esac; }
 if [ "$cmd" = install ] && [ ${#names[@]} -gt 0 ]; then
   for p in "${names[@]}"; do ready "$p" || { p=""; break; }; done; [ -z "$p" ] || exit 0

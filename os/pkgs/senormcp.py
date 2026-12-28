@@ -26,7 +26,7 @@ SUPPORTED_PROTOCOLS = (
 DEFAULT_PROTOCOL = "2026-07-28"
 SERVER_INFO = {"name": "senormcp", "version": "1.0.0"}
 SERVER_INSTRUCTIONS = (
-    "Ubuntu-like Bash. Passwordless sudo, apt-get install, dpkg -i, "
+    "Ubuntu-like Bash. Passwordless sudo, dpkg -i, "
     "systemctl --user, /etc/systemd/system. Preinstalled, no which or "
     "server_info probe: rg fd sd ast-grep tokei delta gh lazygit git "
     "shellcheck hyperfine just; Data/text: jq, sort, diff, wc (fast "
@@ -39,11 +39,26 @@ SERVER_INSTRUCTIONS = (
     "-d --unit=<name> --expand-environment=no <cmd>. Load skills only "
     "when relevant: senorvps-environment, senorvps-browser-and-screens, "
     "senorvps-services-and-databases. server_info only for live RAM, "
-    "disk, CPU count, release version."
+    "disk, CPU count, release version. "
+    "MCP boundaries: use t3-code MCP for threads, delegation, PRs/CI, projects, "
+    "linked environments, and the preview_* browser panel; use desktop MCP "
+    "(screen_info first) for visible X11 desktop/login screens; use senormcp only "
+    "for host/fleet headroom and OS/service skills."
 )
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
+
+
+def server_instructions():
+    if os.uname().machine == "aarch64":
+        return (
+            SERVER_INSTRUCTIONS
+            + " apt table installs and auto-installed Chromium are x86_64-only for now. "
+            "Native tools and local .deb installs work on arm64."
+        )
+    return SERVER_INSTRUCTIONS + " Use apt-get install for table packages."
+
 
 TOOL_NAMES = (
     "rg",
@@ -705,14 +720,14 @@ def dispatch(method, params, catalog):
             "protocolVersion": protocol,
             "capabilities": _server_capabilities(),
             "serverInfo": dict(SERVER_INFO),
-            "instructions": SERVER_INSTRUCTIONS,
+            "instructions": server_instructions(),
         }
     if method == "server/discover":
         return {
             "resultType": "complete",
             "supportedVersions": list(SUPPORTED_PROTOCOLS),
             "capabilities": _server_capabilities(),
-            "instructions": SERVER_INSTRUCTIONS,
+            "instructions": server_instructions(),
             "_meta": {
                 "io.modelcontextprotocol/serverInfo": dict(SERVER_INFO),
             },

@@ -188,6 +188,8 @@ let
     auth_key=
     login_server=
     hostname_name=${lib.escapeShellArg settings.name}
+    hostname_explicit=0
+    hostname_file=/persist/vps/tailscale-hostname
     serve=1
     while [ $# -gt 0 ]; do
       case $1 in
@@ -201,13 +203,17 @@ let
         --login-server=*) login_server=''${1#*=}; shift ;;
         --hostname)
           [ $# -ge 2 ] || { echo "--hostname needs a value" >&2; exit 1; }
-          hostname_name=$2; shift 2 ;;
-        --hostname=*) hostname_name=''${1#*=}; shift ;;
+          hostname_name=$2; hostname_explicit=1; shift 2 ;;
+        --hostname=*) hostname_name=''${1#*=}; hostname_explicit=1; shift ;;
         --no-serve) serve=0; shift ;;
         --help|-h) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 1 ;;
       esac
     done
+    if [ "$hostname_explicit" = 0 ] && [ -r "$hostname_file" ] && [ -s "$hostname_file" ]; then
+      saved_hostname=$(cat "$hostname_file")
+      hostname_name=''${saved_hostname:-$hostname_name}
+    fi
     [ -n "$hostname_name" ] || { echo "hostname is empty: stop" >&2; exit 1; }
     if [ -n "$auth_key" ]; then
       [ -r "$auth_key" ] || { echo "auth key file not readable: $auth_key" >&2; exit 1; }
@@ -227,6 +233,10 @@ let
     if [ -n "$login_server" ]; then up_args+=(--login-server="$login_server"); fi
     tailscale "''${up_args[@]}"
     mkdir -p /persist/vps
+    if [ "$hostname_explicit" = 1 ]; then
+      printf '%s\n' "$hostname_name" > "$hostname_file"
+      chmod 0644 "$hostname_file"
+    fi
     touch /persist/vps/tailscale-joined
     say "joined Tailscale"
     if [ "$serve" = 1 ]; then
