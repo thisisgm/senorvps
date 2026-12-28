@@ -8,6 +8,7 @@ init_install_ui() {
   install_step="Installer setup"
   install_error=
   install_log=
+  restore_notice=
   log_pid=
   heartbeat_pid=
   progress_pct=0
@@ -18,7 +19,10 @@ init_install_ui() {
   verbose=0
 }
 
-redact_keys() { sed -uE 's/tskey-[A-Za-z0-9_-]+/[REDACTED]/g'; }
+redact_keys() {
+  sed -uE -e 's#https?://[^[:space:]]+/(a|register)/[^[:space:]]+#[REDACTED_TAILSCALE_URL]#g' \
+    -e 's/tskey-[A-Za-z0-9_-]+/[REDACTED]/g'
+}
 
 session_output() {
   if [ "$verbose" -eq 1 ]; then
@@ -35,10 +39,22 @@ start_install_log() {
   log_pid=$!
 }
 
+wait_for_log() {
+  local log_pid=$1
+  # Bash 5.0 can lose track of an earlier process substitution.
+  wait "$log_pid" 2>/dev/null || {
+    local waited=0
+    while kill -0 "$log_pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+  }
+}
+
 stop_install_log() {
   if [ -n "$log_pid" ]; then
     exec 1>&"$install_stdout" 2>&"$install_stderr"
-    wait "$log_pid" || true
+    wait_for_log "$log_pid"
     log_pid=
   fi
 }
@@ -62,8 +78,10 @@ progress() {
   if [ "$1" -gt "$progress_pct" ]; then progress_pct=$1; fi
   if [ "$progress_pct" -gt 100 ]; then progress_pct=100; fi
   progress_label=$2
-  if [ "$verbose" -eq 1 ] || [ "$progress_enabled" -eq 0 ]; then return; fi
-  if [ -t "$install_stderr" ]; then
+  if [ "$progress_enabled" -eq 0 ]; then return; fi
+  if [ "$verbose" -eq 1 ]; then
+    if [ "$previous_label" != "$progress_label" ]; then draw_progress "" $'\n'; fi
+  elif [ -t "$install_stderr" ]; then
     draw_progress $'\r\033[K' ""
     progress_visible=1
   elif [ "$previous_label" != "$progress_label" ] || [ "$previous_bucket" -ne "$((progress_pct / 10))" ]; then
@@ -80,7 +98,7 @@ clear_progress() {
 
 start_heartbeat() {
   if [ "$progress_visible" -eq 1 ]; then
-    (while sleep 1; do draw_progress $'\r\033[K' ""; done) &
+    (while sleep 1; do draw_progress $'\r\033[K' ""; done) >/dev/null 2>&1 &
     heartbeat_pid=$!
   fi
 }
@@ -102,7 +120,7 @@ finish_install() {
   cleanup
   if [ -n "$log_tailscale" ] && [ -n "$install_log" ] &&
     [ "$status" -ne 0 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; then
-    tail -n 100 /nixos/var/log/tailscale-join.log >&2
+    tail -n 40 /nixos/var/log/tailscale-join.log >&2
   fi
   stop_install_log
 
@@ -115,11 +133,7 @@ finish_install() {
   fi
 
   printf 'install.sh: %s\n' "${install_error:-$install_step failed (exit $status)}" | redact_keys >&2
-  if [ "$install_error" = cancelled ]; then
-    [ -z "$install_log" ] || rm -f -- "$install_log"
-    return
-  fi
-  if [ -s "$install_log" ]; then
+  if [ -n "$install_log" ]; then
     if [ -r /etc/os-release ]; then
       os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -n 1)
       os=${os#\"}; os=${os%\"}
@@ -127,26 +141,42 @@ finish_install() {
     {
       printf '\nStep: %s\nArchitecture: %s\nKernel: %s\nOS: %s\n' \
         "$install_step" "$(uname -m)" "$(uname -r)" "${os:-unknown}"
-      printf '%s\n' '--- install log (last 100 lines) ---'
-      tail -n 100 -- "$install_log"
-      printf '%s\n' '--- end install log ---' "Full log saved to: $install_log"
+      if [ "$verbose" -eq 0 ]; then
+        printf '%s\n' '--- install log (last 100 lines) ---'
+        tail -n 100 -- "$install_log"
+        printf '%s\n' '--- end install log ---'
+      fi
+      printf 'Full log saved to: %s\n' "$install_log"
     } | redact_keys >&2
-  elif [ -n "$install_log" ]; then
-    printf 'Full log saved to: %s\n' "$install_log" >&2
-  fi
-  if [ -n "$install_log" ] || [ "$install_error" = "cannot create the install log" ]; then
     printf '\n%s\n%s\n' 'Please copy and paste the output above into a GitHub issue so we can fix it:' \
       '  https://github.com/thisisgm/senorvps/issues/new' >&2
   fi
 }
 
 run_restore() {
-  local password=${RESTIC_PASSWORD:-} line
+  local password=${RESTIC_PASSWORD:-} line restore_log_fd rc=0
   if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then password=$(cat -- "$RESTIC_PASSWORD_FILE") || return; fi
-  bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
-    if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
-    printf '%s\n' "$line"
-  done
+  # Keep the full stream in the session log and capture only the dump notice.
+  exec {restore_log_fd}>&1
+  restore_notice=$(
+    bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
+      if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
+      printf '%s\n' "$line" >&"$restore_log_fd"
+      case $line in
+        "database dumps found"*|"  /home/agent/.local/state/restored-dumps/"*)
+          printf '%s\n' "$line" ;;
+      esac
+    done
+  ) || rc=$?
+  exec {restore_log_fd}>&-
+  return "$rc"
+}
+
+show_restore_notice() {
+  if [ -n "$restore_notice" ]; then
+    clear_progress
+    printf '\n%s\n' "$restore_notice" >&"$install_stdout"
+  fi
 }
 
 run_nix_build() {
@@ -174,13 +204,14 @@ started = time.monotonic()
 percent = start
 last_bucket = start // 10
 activities, packages, progress, expected = {}, {}, {}, {}
-completed = {100: 0, 105: 0}
+copied_paths = 0
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
+    global copied_paths
     if not line.startswith("@nix "):
         log(line)
         return
@@ -202,13 +233,13 @@ def event(line):
             packages.pop(ident, None)
             if activity == 101:
                 progress.pop(ident, None)
-            if activity in completed:
-                completed[activity] += 1
+            if activity == 100:
+                copied_paths += 1
         elif action == "result":
             if kind == 105 and activities.get(ident) in (101, 103, 104):
-                done, total, _, _ = fields[:4]
-                progress[ident] = (activities[ident], max(0, done), max(0, total))
-            elif kind == 106 and fields[0] in completed:
+                done, total, _, failed = fields[:4]
+                progress[ident] = (activities[ident], max(0, done), max(0, total), max(0, failed))
+            elif kind == 106 and fields[0] in (100, 105):
                 expected[ident, fields[0]] = max(0, fields[1])
             elif kind in (101, 107):
                 log(str(fields[0]))
@@ -217,27 +248,33 @@ def event(line):
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         log("Could not decode a Nix log event")
 
-def counts(aggregate, activity):
-    entries = [(done, total) for kind, done, total in progress.values() if kind == aggregate]
-    done = max([completed[activity]] + [entry[0] for entry in entries])
+def counts(aggregate, activity, fallback=0):
+    entries = [(done, total, failed) for kind, done, total, failed in progress.values()
+               if kind == aggregate]
+    # Build activity stops can include failures. Count successes from progress events.
+    done = max((entry[0] for entry in entries), default=fallback)
+    failed = max((entry[2] for entry in entries), default=0)
     totals = [entry[1] for entry in entries]
     totals.extend(total for (_, kind), total in expected.items() if kind == activity)
-    return done, max(totals) if totals else None
+    return done, max(totals) if totals else None, failed
 
-def redraw():
+def redraw(finished=False):
     global percent, last_bucket
-    copied, copy_total = counts(103, 100)
-    built, build_total = counts(104, 105)
-    if packages or built:
-        build_total = max(build_total or 0, built + len(packages))
-    transfer = max((min(1, done / total) for kind, done, total in progress.values()
-                    if kind == 101 and total), default=0)
-    download = min(1, (copied + transfer) / copy_total) if copy_total else transfer
+    copied, copy_total, _ = counts(103, 100, copied_paths)
+    built, build_total, failed = counts(104, 105)
+    if packages or built or failed:
+        build_total = max(build_total or 0, built + failed + len(packages))
+    download = 0
+    if copy_total:
+        transfer = max((min(1, done / total) for kind, done, total, _ in progress.values()
+                        if kind == 101 and total), default=0)
+        download = min(1, (copied + transfer) / copy_total)
     download_weight = 1 if build_total == 0 else 0.4
     fraction = download_weight * download
     if build_total:
         fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or packages else 0)
-    percent = max(percent, min(end, start + int((end - start) * fraction)))
+    limit = end if finished and not failed else end - 1
+    percent = max(percent, min(limit, start + int((end - start) * fraction)))
 
     if tty or percent // 10 != last_bucket:
         last_bucket = percent // 10
@@ -250,10 +287,10 @@ def redraw():
               file=terminal, end="" if tty else "\n", flush=False)
         terminal.flush()
 
-def tick():
+def tick(finished=False):
     if tty:
         terminal.write("\r\033[K")
-    redraw()
+    redraw(finished)
 
 with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
     fd = nix.stderr.fileno()
@@ -273,8 +310,8 @@ with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.
             next_tick = time.monotonic() + 1
     if pending:
         event(pending.decode("utf-8", errors="replace"))
-    tick()
     status = nix.wait()
+    tick(status == 0)
 sys.exit(status if status >= 0 else 128 - status)
 PYTHON
 }
@@ -315,7 +352,7 @@ Installer options:
   --no-reboot                       do not reboot after installation (default)
   --dry-run <path>                  write and validate server.toml, then exit (no root)
   -y, --yes                         non-interactive mode using flags and defaults
-  -v, --verbose                    stream full installation output
+  -v, --verbose                     stream full installation output
   -h, --help                        show this help
 
 Environment:
@@ -425,8 +462,11 @@ validate_ssh_key() {
   [[ $s =~ $clean_key_re ]] || return 1
   if command -v python3 >/dev/null 2>&1; then
     check_toml_file - key "$s"
-  else
+  elif command -v ssh-keygen >/dev/null 2>&1; then
     printf '%s\n' "$s" | ssh-keygen -l -f - >/dev/null 2>&1
+  else
+    # The generated TOML is validated after prerequisites are installed.
+    return 0
   fi
 }
 
@@ -531,21 +571,21 @@ detect_timezone() {
 }
 
 timezone_names() {
-  local zi=/usr/share/zoneinfo/tzdata.zi
+  local zi=/usr/share/zoneinfo/tzdata.zi tab
   if [ -r "$zi" ]; then
     awk '
       $1 == "Z" || $1 == "Zone" { print $2, $2 }
       $1 == "L" || $1 == "Link" { print $3, $2 }
     ' "$zi"
-  elif [ -r /usr/share/zoneinfo/zone.tab ]; then
-    awk '!/^#/ { print $3, $3 }' /usr/share/zoneinfo/zone.tab
   fi
+  for tab in /usr/share/zoneinfo/zone.tab /usr/share/zoneinfo/zone1970.tab; do
+    if [ -r "$tab" ]; then awk '!/^#/ && NF >= 3 { print $3, $3 }' "$tab"; fi
+  done
   printf '%s\n' 'UTC UTC' 'Etc/UTC UTC'
 }
 
 normalize_timezone() {
-  local query=${1,,}
-  printf '%s' "$query" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/_/g'
+  printf '%s' "$1" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/_/g'
 }
 
 pick_timezone() {
@@ -589,7 +629,8 @@ search_timezones() {
       prompt_line "$region city (Enter to list, type 'all' to show every zone, or 'back'): " ""
     fi
     raw=$reply
-    query=$(normalize_timezone "$raw")
+    entry=$(normalize_timezone "$raw")
+    query=${entry,,}
     case $region:$query in
       :) return ;;
       *:list|*:\?)
@@ -614,8 +655,7 @@ search_timezones() {
       timezone=$target
       return
     fi
-    entry=${raw// /_}
-    if [ -z "$region" ] && [ -d /usr/share/zoneinfo ] && validate_timezone "$entry"; then
+    if [ -z "$region" ] && validate_timezone "$entry"; then
       case $entry in
         posix/*|right/*|SystemV/*) ;;
         *) timezone=$entry; return ;;
@@ -1301,9 +1341,13 @@ ensure_nix() {
 }
 
 ensure_nix_build_users() {
-  local i u group
+  local i u group users
+  # Nix can use one build user per CPU with max-jobs auto.
+  users=$(getconf _NPROCESSORS_ONLN) || die "cannot count CPUs for Nix build users"
+  [[ $users =~ ^[1-9][0-9]*$ ]] || die "invalid CPU count for Nix build users: $users"
+  if [ "$users" -lt 8 ]; then users=8; fi
   getent group nixbld >/dev/null 2>&1 || groupadd -r nixbld || die "cannot create the nixbld group"
-  for ((i = 1; i <= 8; i++)); do
+  for ((i = 1; i <= users; i++)); do
     u=nixbld$i
     if getent passwd "$u" >/dev/null 2>&1; then
       usermod -aG nixbld "$u" || die "cannot add $u to the nixbld group"
@@ -1321,21 +1365,22 @@ ensure_nix_build_users() {
 }
 
 build_system() {
-  local cfg=$1 out rc=0
+  local cfg=$1 end_pct=$2 out rc=0
   progress 18 "Build NixOS"
-  if [ "$verbose" -eq 1 ]; then
-    echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
-  fi
   ensure_nix_build_users
   out=$(
     NIX_CONFIG="" \
     NIX_REMOTE=local \
     NIX_SSL_CERT_FILE="${NIX_SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
-    run_nix_build 88 "$NIX_BIN" --extra-experimental-features "nix-command flakes" build \
+    run_nix_build "$end_pct" "$NIX_BIN" --extra-experimental-features "nix-command flakes" build \
       --no-link --print-out-paths --no-write-lock-file \
       --option sandbox true \
       --option sandbox-fallback true \
       --option build-users-group nixbld \
+      --option max-jobs auto \
+      --option cores 0 \
+      --option max-substitution-jobs 32 \
+      --option http-connections 50 \
       --option substituters "https://cache.nixos.org" \
       --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" \
       "${flake_ref}#nixosConfigurations.${cfg}.config.system.build.toplevel" \
@@ -1344,11 +1389,11 @@ build_system() {
   case $rc in
     0) ;;
     130|143) exit "$rc" ;;
-    *) die "${2:-system build failed: stop}" ;;
+    *) die "${3:-system build failed: stop}" ;;
   esac
   built_sys=$(printf '%s\n' "$out" | tail -n 1)
   [ -n "$built_sys" ] && [ -x "$built_sys/init" ] || die "system build produced no usable system"
-  progress 88 "Stage trial system"
+  progress "$end_pct" "Stage trial system"
 }
 
 copy_network_config() {
@@ -1440,8 +1485,7 @@ check_tailscale_ready() {
 check_host_tailscaled() {
   if [ -S /run/tailscale/tailscaled.sock ] || pgrep -x tailscaled >/dev/null 2>&1 ||
     systemctl is-active --quiet tailscaled 2>/dev/null; then
-    printf '%s\n' "If this SSH session is over Tailscale, stopping tailscaled will disconnect it. Switch to public SSH or the provider console first." >&2
-    die "host tailscaled is active. Run sudo systemctl stop tailscaled, then retry."
+    die "host tailscaled is active. If connected over Tailscale, switch to public SSH or the provider console before running sudo systemctl stop tailscaled, then retry."
   fi
 }
 
@@ -1452,7 +1496,7 @@ stop_tailscale() {
     ts_pid=
   fi
   if [ -n "$ts_log_pid" ]; then
-    wait "$ts_log_pid" || true
+    wait_for_log "$ts_log_pid"
     ts_log_pid=
   fi
   if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; ts_key=; fi
@@ -1509,7 +1553,7 @@ wait_for_tailscale() {
 }
 
 join_host_tailscale() {
-  local sys=$1 ts_host=$2 ts_sock ts_cli rc ts_log_fd up_input=/dev/null reuse_state=0 force_reauth=0
+  local sys=$1 ts_host=$2 ts_sock ts_cli rc ts_log_fd line up_input=/dev/null reuse_state=0 force_reauth=0
   rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
   if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
     step "skip Tailscale join (--allow-unjoined)"
@@ -1561,12 +1605,12 @@ join_host_tailscale() {
     while :; do
       rc=0
       clear_progress
-      if [ "$verbose" -eq 1 ]; then
-        timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
-      else
-        timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" 2>&1 |
-          redact_keys | tee /dev/stderr >&"$install_stderr" || rc=$?
-      fi
+      # Keep the sign-in link usable on the terminal and redact the saved copy.
+      timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" 2>&1 |
+        while IFS= read -r line || [ -n "$line" ]; do
+          printf '%s\n' "$line" >&"$install_stderr"
+          printf '%s\n' "$line"
+        done | redact_keys >> "$install_log" || rc=$?
       case $rc in
         0)
           if wait_for_tailscale "$ts_cli" "$ts_sock" joined; then break; fi
@@ -1628,6 +1672,7 @@ post_install_summary() {
       echo "After the first backup, save /persist/vps/secrets/backup-key off this server, then run sudo vps-ack-backup-key."
     fi
     echo "Check Tailscale key expiry at https://login.tailscale.com/admin/machines"
+    show_restore_notice
   } >&"$install_stdout"
   if [ "$do_reboot" -eq 1 ]; then
     step "rebooting"
@@ -1724,7 +1769,7 @@ direct_install() {
   copy_network_config
   toml_before=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
   step "build system"
-  build_system "$cfg_name"
+  build_system "$cfg_name" 88
   sys=$built_sys
   [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_before" ] ||
     die "server.toml changed during the build. Retry with the final settings."
@@ -1736,12 +1781,16 @@ direct_install() {
   if [ -n "$restore_repo" ]; then
     step "restore data"
     fetch_restore_script "$sys"
+    progress 88 "Restore data"
+    start_heartbeat
     run_restore "$restore_script" "$restore_repo" || die "restore failed: stop"
+    stop_heartbeat
+    show_restore_notice
     toml_after=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
     validate_toml_file /nixos/vps/server.toml
     if [ "$toml_after" != "$toml_before" ]; then
       step "rebuild system with restored server.toml"
-      build_system "$cfg_name" "rebuild with restored server.toml failed: stop"
+      build_system "$cfg_name" 91 "rebuild with restored server.toml failed: stop"
       sys=$built_sys
       [ "$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)" = "$toml_after" ] ||
         die "server.toml changed during the build. Retry with the final settings."
@@ -2170,9 +2219,6 @@ main() {
       die "--pub requires --pub-sha256 <64-hex> or SENORVPS_PUB_SHA256: stop, nothing changed"
     fi
     if [ -n "$pub" ]; then progress_enabled=0; fi
-    start_install_log
-    step "preflight checks"
-    progress 0 "Check host"
     install_preflight
     if [ -z "$pub" ]; then direct_preflight; fi
     check_host_tailscaled
@@ -2193,6 +2239,8 @@ main() {
       elif [ -s /nixos/vps/disk.env ] && [ "$assume_yes" -eq 0 ]; then
         ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to start over; to keep other settings, edit /nixos/vps/server.toml and rerun)" true
         if [ "$reply_bool" = true ]; then
+          start_install_log
+          step "install prerequisites"
           progress 0 "Install prerequisites"
           start_heartbeat
           ensure_prereqs python3 ssh-keygen grub-editenv pgrep
@@ -2203,13 +2251,6 @@ main() {
           return
         fi
       fi
-    fi
-    if [ "$assume_yes" -eq 0 ] && [ -z "$server_toml_file" ] && [ -z "$restore_repo" ] &&
-      ! command -v python3 >/dev/null 2>&1 && ! command -v ssh-keygen >/dev/null 2>&1; then
-      progress 0 "Install prerequisites"
-      start_heartbeat
-      ensure_prereqs python3
-      stop_heartbeat
     fi
   fi
 
@@ -2234,8 +2275,7 @@ main() {
     fi
     if [ "$ssh_keys_explicit" -eq 0 ]; then auto_detect_keys; fi
     if [ "$assume_yes" -eq 0 ]; then
-      clear_progress
-      setup_wizard 1>&"$install_stdout" 2>&"$install_stderr"
+      setup_wizard
     fi
     if [ "${#ssh_keys[@]}" -eq 0 ]; then
       echo "On your computer run: cat ~/.ssh/id_ed25519.pub (no file? run: ssh-keygen -t ed25519)" >&2
@@ -2276,21 +2316,19 @@ main() {
     return
   fi
 
-  clear_progress
-  {
-    echo
-    if [ -n "$restore_repo" ]; then
-      echo "The restored server.toml will replace the temporary bootstrap configuration."
-    else
-      echo "Configuration:"
-      sed 's/^/  /' "$toml_src"
-    fi
-    echo
-  } >&"$install_stdout"
+  echo
+  if [ -n "$restore_repo" ]; then
+    echo "The restored server.toml will replace the temporary bootstrap configuration."
+  else
+    echo "Configuration:"
+    sed 's/^/  /' "$toml_src"
+  fi
+  echo
   if [ "$assume_yes" -eq 0 ]; then
     ask_bool "Proceed with installation?" true
     [ "$reply_bool" = true ] || die "cancelled"
   fi
+  start_install_log
   if [ -n "$restore_repo" ]; then prepare_restore_password; fi
 
   step "install prerequisites"

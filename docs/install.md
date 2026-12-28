@@ -40,7 +40,7 @@ The wizard has three main prompts for the server name, admin SSH public keys, an
 
 At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
 
-Direct and packed installs show an ASCII progress bar from 0% to 100% with elapsed time. Redirected output uses milestone lines. Use `-v` or `--verbose` to stream command output. On an installation failure, the installer prints the current step, host details, and up to 100 lines from the redacted log. It keeps the private log on disk and gives you the GitHub issue URL so you can paste the report into a new issue.
+Direct and packed installs show an ASCII progress bar from 0% to 100% with elapsed time. Redirected output uses milestone lines. Use `-v` or `--verbose` to stream command output with a milestone line at each step. Once installation starts, a failure report includes the current step, host details, the private log path, and a link to open a GitHub issue. Quiet mode also prints up to 100 lines from the redacted log. Interactive Tailscale sign-in links appear on the terminal and are redacted in the saved log and failure report.
 
 Cloud-init usually puts your key in an existing user's `~/.ssh/authorized_keys`. The installer looks at the invoking sudo user's file, then at `/home/*/.ssh/authorized_keys` and `/root/.ssh/authorized_keys` if no keys were supplied explicitly. Auto-detection imports bare SSH public-key lines, skips blank lines, comments, malformed entries, and entries with options such as `command=` or `from=`, and deduplicates by key type and key data. This avoids turning a restricted cloud-init key into an unrestricted key. Check that every proposed key belongs on the new host. Use an explicit key list to control which keys are installed.
 
@@ -92,7 +92,7 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--no-reboot` | Leaves the machine on the old OS after staging the first boot. This is the default. |
 | `--dry-run <path>` | Writes a TOML preview and exits before provisioning. |
 | `-y`, `--yes` | Skips the wizard and install confirmation. A protected auth key file is the unattended join path. |
-| `-v`, `--verbose` | Streams full command output in direct and packed installs. |
+| `-v`, `--verbose` | Streams command output and progress milestones in direct and packed installs. |
 | `-h`, `--help` | Prints the installer help. |
 
 ## Environment variables
