@@ -238,6 +238,7 @@ stdenvNoCC.mkDerivation {
     assert discover["cacheScope"] == "public", discover
     dcaps = discover["capabilities"]
     assert "resources" in dcaps and "tools" in dcaps, dcaps
+    assert dcaps["logging"] == {}, dcaps
     dskill = dcaps["extensions"]["io.modelcontextprotocol/skills"]
     assert dskill["directoryRead"] is False, dcaps
 
@@ -265,6 +266,7 @@ stdenvNoCC.mkDerivation {
     }, init
     caps = init["result"]["capabilities"]
     assert "resources" in caps and "tools" in caps, caps
+    assert caps["logging"] == {}, caps
     skill_cap = caps["extensions"]["io.modelcontextprotocol/skills"]
     assert skill_cap["directoryRead"] is False, caps
     required_terms = (
@@ -306,6 +308,7 @@ stdenvNoCC.mkDerivation {
         },
     )
     assert legacy_init["result"]["protocolVersion"] == "2025-11-25", legacy_init
+    assert legacy_init["result"]["capabilities"]["logging"] == {}, legacy_init
     no_version_init = rpc(
         "initialize",
         {
@@ -577,11 +580,12 @@ stdenvNoCC.mkDerivation {
         )
         atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
         log_level = "io.modelcontextprotocol/logLevel"
+        protocol_meta = "io.modelcontextprotocol/protocolVersion"
         legacy_protocol = {"protocolVersion": "2025-11-25"}
         with incident_session(env) as (call, read, quiet, send_request):
             init = call("initialize")["result"]
             assert init["protocolVersion"] == "2026-07-28", init
-            assert "logging" not in init["capabilities"], init
+            assert init["capabilities"]["logging"] == {}, init
             if os.uname().machine == "aarch64":
                 suffix = (
                     " apt table installs and auto-installed Chromium are x86_64-only for now. "
@@ -596,8 +600,11 @@ stdenvNoCC.mkDerivation {
             atomic_text(events, "oom_kill 2\noom_group_kill 1\n")
             quiet()
             assert call("ping")["result"] == {}
-            for meta in ({log_level: "error"}, {log_level: "invalid"}, {"logLevel": "warning"}):
-                assert call("ping", {"_meta": meta})["result"] == {}
+            assert call("ping", {"_meta": {log_level: "error"}})["result"] == {}
+            for bad_level in ("invalid", 123, None):
+                reply = call("ping", {"_meta": {log_level: bad_level}})
+                assert reply["error"]["code"] == -32602, reply
+            assert call("ping", {"_meta": {"logLevel": "warning"}})["result"] == {}
             quiet()
             status = incident_tool(call, "server_info")
             assert status["oom_kills_since_boot"] == 2 and status["incidents"] == [], status
@@ -631,6 +638,64 @@ stdenvNoCC.mkDerivation {
             atomic_text(events, "oom_kill 6\noom_group_kill 3\n")
             quiet()
 
+        atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
+        atomic_text(journal, "")
+        opt_meta = {
+            protocol_meta: "2026-07-28",
+            log_level: "warning",
+        }
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ).replace("+00:00", "Z")
+        recorded = {
+            "ts": stamp,
+            "kind": "backup_failed",
+            "summary": "backup job failed",
+            "hint": "Check the backup log.",
+        }
+        with incident_session(env) as (call, read, quiet, send_request):
+            discover = call("server/discover")["result"]
+            assert discover["cacheScope"] == "public", discover
+            assert "RECENT INCIDENTS" not in discover["instructions"], discover
+            opt_reply = call(
+                "tools/call",
+                {"name": "server_info", "arguments": {}, "_meta": opt_meta},
+            )
+            assert opt_reply["result"]["isError"] is False, opt_reply
+            quiet()
+            atomic_text(events, "oom_kill 3\noom_group_kill 1\n")
+            atomic_text(journal, json.dumps(recorded) + "\n")
+            plain_reply = call(
+                "tools/call",
+                {"name": "server_info", "arguments": {}},
+            )
+            assert plain_reply["result"]["isError"] is False, plain_reply
+            quiet()
+            call_id = send_request(
+                "tools/call",
+                {"name": "server_info", "arguments": {}, "_meta": opt_meta},
+            )
+            oom = incident_notice(read, "oom_kill")
+            assert oom["delta"] == 3 and oom["total_since_boot"] == 3, oom
+            recorded_notice = incident_notice(read, "backup_failed")
+            assert recorded_notice["summary"] == recorded["summary"], recorded_notice
+            reply = read()
+            assert reply["id"] == call_id, reply
+            assert reply["result"]["isError"] is False, reply
+            quiet()
+
+        atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
+        atomic_text(journal, "")
+        with incident_session(env) as (call, read, quiet, send_request):
+            assert call("ping")["result"] == {}
+            atomic_text(events, "oom_kill 4\noom_group_kill 2\n")
+            ping_id = send_request("ping", {"_meta": {log_level: "warning"}})
+            oom = incident_notice(read, "oom_kill")
+            assert oom["delta"] == oom["total_since_boot"] == 4, oom
+            assert read() == {"jsonrpc": "2.0", "id": ping_id, "result": {}}
+            quiet()
+
+        atomic_text(events, "oom_kill 6\noom_group_kill 3\n")
         now = datetime.datetime.now(datetime.timezone.utc)
         ts = now.isoformat(timespec="seconds").replace("+00:00", "Z")
         old_ts = (now - datetime.timedelta(hours=48)).isoformat()
@@ -712,6 +777,25 @@ stdenvNoCC.mkDerivation {
         ) as child:
             child.stdout.close()
             child.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+            assert child.wait(timeout=2) == 0, child.returncode
+            assert child.stderr.read() == b""
+
+        atomic_text(events, "oom_kill 0\noom_group_kill 0\n")
+        with subprocess.Popen(
+            [server_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            bufsize=0, env=env,
+        ) as child:
+            init = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": legacy_protocol,
+            }
+            child.stdin.write(json.dumps(init).encode() + b"\n")
+            assert select.select([child.stdout], [], [], 2)[0], "initialize timed out"
+            assert json.loads(child.stdout.readline())["id"] == 1
+            child.stdout.close()
+            atomic_text(events, "oom_kill 1\noom_group_kill 0\n")
             assert child.wait(timeout=2) == 0, child.returncode
             assert child.stderr.read() == b""
 

@@ -71,6 +71,7 @@ RESOURCE_TTL_MS = 300000
 _LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")
 _WARNING_LEVELS = _LOG_LEVELS[:4]
 _LOG_LEVEL_META = "io.modelcontextprotocol/logLevel"
+_PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
 _OOM_HINT = "Lower build/test concurrency (e.g. -j2) or split memory-heavy steps before retrying."
 _INCIDENT_CACHE_TTL = 2.0
 _INCIDENT_CACHE_LOCK = threading.Lock()
@@ -271,18 +272,17 @@ def _yaml_key(key):
     return str(key)
 
 
-def _server_capabilities(*, legacy_logging=False):
+def _server_capabilities():
     capabilities = {
         "resources": {},
         "tools": {},
+        "logging": {},
         "extensions": {
             "io.modelcontextprotocol/skills": {
                 "directoryRead": False,
             }
         },
     }
-    if legacy_logging:
-        capabilities["logging"] = {}
     return capabilities
 
 
@@ -991,6 +991,7 @@ class _IncidentSession:
         self.seen_keys = set()
         self.failed_units = set()
         self.low_disk = False
+        self.baseline_seeded = False
 
     @staticmethod
     def _key(item):
@@ -1000,6 +1001,16 @@ class _IncidentSession:
     def legacy_logging(self):
         return self.protocol is not None and self.protocol != _REQUEST_LOGGING_PROTOCOL
 
+    def ensure_baseline(self):
+        if self.baseline_seeded:
+            return
+        snapshot = _incident_snapshot(refresh=True)
+        self.baseline_oom_kills = snapshot.oom_kills
+        self.seen_keys = {self._key(item) for item in snapshot.recorded or []}
+        self.failed_units = set(snapshot.failed_units or [])
+        self.low_disk = snapshot.low_disk is not None
+        self.baseline_seeded = True
+
     def initialize(self, protocol):
         snapshot = _incident_snapshot(refresh=True)
         self.baseline_oom_kills = snapshot.oom_kills
@@ -1007,6 +1018,7 @@ class _IncidentSession:
         self.failed_units = set(snapshot.failed_units or [])
         self.low_disk = snapshot.low_disk is not None
         self.protocol = protocol
+        self.baseline_seeded = True
         return snapshot.recent()
 
     def start(self):
@@ -1721,6 +1733,23 @@ def call_tool(catalog, name, arguments):
     raise RpcError(-32602, "Unknown tool: " + str(name))
 
 
+def _request_protocol(params, session):
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if isinstance(meta, dict) and _PROTOCOL_META in meta:
+        req_ver = meta[_PROTOCOL_META]
+        if not isinstance(req_ver, str) or req_ver not in SUPPORTED_PROTOCOLS:
+            raise RpcError(
+                -32022,
+                "Unsupported protocol version",
+                data={
+                    "supported": list(SUPPORTED_PROTOCOLS),
+                    "requested": req_ver,
+                },
+            )
+        return req_ver
+    return session.protocol or DEFAULT_PROTOCOL
+
+
 def handle_request(message, catalog, session):
     if not isinstance(message, dict):
         return _error(None, -32600, "Invalid Request")
@@ -1747,6 +1776,19 @@ def handle_request(message, catalog, session):
             return None
         return _error(request_id, -32602, "Invalid params")
     try:
+        effective_protocol = _request_protocol(params, session)
+        if method != "initialize":
+            session.ensure_baseline()
+        meta = params.get("_meta")
+        if (
+            not session.legacy_logging
+            and effective_protocol == _REQUEST_LOGGING_PROTOCOL
+            and isinstance(meta, dict)
+            and _LOG_LEVEL_META in meta
+        ):
+            level = meta[_LOG_LEVEL_META]
+            if not isinstance(level, str) or level not in _LOG_LEVELS:
+                raise RpcError(-32602, "Invalid params")
         result = dispatch(method, params, catalog, session)
     except RpcError as error:
         if not has_id:
@@ -1759,27 +1801,21 @@ def handle_request(message, catalog, session):
         return _error(request_id, -32603, "Internal error")
     if not has_id:
         return None
-    if session.protocol == _REQUEST_LOGGING_PROTOCOL and method != "initialize":
-        meta = params.get("_meta")
-        if isinstance(meta, dict) and meta.get(_LOG_LEVEL_META) in _WARNING_LEVELS:
-            session.check_new_incidents()
+    if (
+        not session.legacy_logging
+        and effective_protocol == _REQUEST_LOGGING_PROTOCOL
+        and method not in ("initialize", "server/discover")
+        and isinstance(meta, dict)
+        and meta.get(_LOG_LEVEL_META) in _WARNING_LEVELS
+    ):
+        session.check_new_incidents()
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
 def dispatch(method, params, catalog, session):
-    if isinstance(params, dict):
-        meta = params.get("_meta")
-        if isinstance(meta, dict) and "io.modelcontextprotocol/protocolVersion" in meta:
-            req_ver = meta["io.modelcontextprotocol/protocolVersion"]
-            if not isinstance(req_ver, str) or req_ver not in SUPPORTED_PROTOCOLS:
-                raise RpcError(
-                    -32022,
-                    "Unsupported protocol version",
-                    data={
-                        "supported": list(SUPPORTED_PROTOCOLS),
-                        "requested": req_ver,
-                    },
-                )
+    _request_protocol(params, session)
+    if method != "initialize":
+        session.ensure_baseline()
     if method == "initialize":
         protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
         if not isinstance(protocol, str):
@@ -1789,7 +1825,7 @@ def dispatch(method, params, catalog, session):
         incidents = session.initialize(protocol)
         return {
             "protocolVersion": protocol,
-            "capabilities": _server_capabilities(legacy_logging=session.legacy_logging),
+            "capabilities": _server_capabilities(),
             "serverInfo": dict(SERVER_INFO),
             "instructions": server_instructions(incidents),
         }
@@ -1959,9 +1995,12 @@ def main(argv=None):
     catalog = Catalog(_resolve_skills_dir(args.skills_dir))
 
     stdout_fd = sys.stdout.fileno()
-    stdin = sys.stdin.buffer
+    stdin_fd = sys.stdin.fileno()
     disconnected = threading.Event()
     write_lock = threading.Lock()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
 
     def send(payload, *, stop=None):
         data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
@@ -1980,11 +2019,35 @@ def main(argv=None):
                 disconnected.set()
                 with open(os.devnull, "wb") as sink:
                     os.dup2(sink.fileno(), stdout_fd)
+                try:
+                    os.write(wake_w, b"\x01")
+                except OSError:
+                    pass
                 raise
+
+    def read_lines():
+        pending = bytearray()
+        while not disconnected.is_set():
+            readable, _, _ = select.select([stdin_fd, wake_r], [], [])
+            if disconnected.is_set() or wake_r in readable:
+                return
+            chunk = os.read(stdin_fd, 65536)
+            if not chunk:
+                if pending:
+                    yield bytes(pending)
+                return
+            pending.extend(chunk)
+            while True:
+                newline = pending.find(b"\n")
+                if newline < 0:
+                    break
+                line = bytes(pending[:newline])
+                del pending[:newline + 1]
+                yield line
 
     session = _IncidentSession(send)
     try:
-        for raw_line in stdin:
+        for raw_line in read_lines():
             if disconnected.is_set():
                 break
             if not raw_line.strip():
@@ -2018,6 +2081,11 @@ def main(argv=None):
         pass
     finally:
         session.close()
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     return 0
 
 
