@@ -26,7 +26,6 @@ Download the installer to the target. For reproducible installs, pin the downloa
 curl -fsSLo install.sh https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh
 bash install.sh --yes --name "$SERVER_NAME" --timezone UTC \
   --ssh-key "$(cat "$SSH_PUBLIC_KEY_FILE")" \
-  --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" \
   --dry-run ./server.toml.preview
 ```
 

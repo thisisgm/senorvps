@@ -92,12 +92,12 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 
 ## Environment variables
 
-Flags override the corresponding defaults. `sudo` can strip environment variables, so pass flags for ordinary settings. For restore, explicitly pass the password **file path** and the storage credentials required by your backend through the root process.
+Command-line flags override `VPS_NAME` and `VPS_TIMEZONE`. Keys from `VPS_SSH_KEYS_FILE` accumulate with command-line keys. `sudo` can strip environment variables, so pass flags for ordinary settings. For restore, explicitly pass the password **file path** and the storage credentials required by your backend through the root process.
 
 | Variable | Use |
 | --- | --- |
 | `VPS_NAME`, `VPS_TIMEZONE` | Defaults for `--name` and `--timezone`. |
-| `VPS_SSH_KEYS_FILE` | Explicit public-key file, one key per line. Invalid entries fail the run. Entries can be combined with `--ssh-key`. |
+| `VPS_SSH_KEYS_FILE` | Explicit public-key file, one key per line. Invalid entries fail the run. Keys accumulate with `--ssh-key` and `--ssh-keys-file`. Unset `VPS_SSH_KEYS_FILE` to use only command-line keys. |
 | `SENORVPS_PUB_URL`, `SENORVPS_PUB_SHA256` | Defaults for `--pub` and `--pub-sha256`. |
 | `TS_AUTHKEY_FILE`, `TS_LOGIN_SERVER` | Defaults for `--tailscale-authkey-file` and `--tailscale-login-server`. |
 | `RESTIC_PASSWORD_FILE`, `RESTIC_PASSWORD` | Restic encryption password for `--restore`. The file takes precedence. Without either, use the masked terminal prompt. |

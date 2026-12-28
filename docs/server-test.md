@@ -84,7 +84,7 @@ T3 offered updates for two clients in the default install location. Installing t
 ## For whoever sets up a server
 - An approval link of Tailscale dies when the join step or the server restarts. Then a new link is needed.
 - A normal Tailscale key ends after 180 days. With public SSH closed, that locks the owner out. Switch key expiry off for the server
-  in Tailscale's admin page, or join with a tag. The installer should say so, and `vps-health` should warn in time.
+  in Tailscale's admin page, or join with a tag. The installer now prints a reminder, and login notices warn before expiry.
 
 ## Not tested
 Pairing a real device with T3 over Tailscale, a restore on a fresh server from start to end, ARM.
