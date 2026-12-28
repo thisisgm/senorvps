@@ -420,7 +420,9 @@ let
     grep -qxF "$key" skipped 2>/dev/null && { rm -f reboot-pending; echo "version $v failed before, waiting for next"; exit 0; }
     free=$(df --output=avail -BM /nix | tail -1 | tr -dc 0-9); [ "$free" -ge 1500 ] || { say "update postponed: only $free MB free"; exit 1; }
     nix copy --option narinfo-cache-negative-ttl 0 --from "$C" "$flake" || { say "update refused: contents of version $v are not signed or not complete"; exit 1; }
-    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$flake#nixosConfigurations.${if pkgs.stdenv.hostPlatform.isAarch64 then "server-aarch64" else "server"}.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
+    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$flake#nixosConfigurations.${
+      if pkgs.stdenv.hostPlatform.isAarch64 then "server-aarch64" else "server"
+    }.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
     echo -n > broken-before; b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
     [ -s broken-before ] && say "before update to $v already broken:$(cat broken-before)"
     old=$(readlink -f /run/current-system); booted=$(readlink -f /run/booted-system)
