@@ -93,7 +93,11 @@ let
   # /usr/bin/python3 and /usr/bin/node must exist for scripts that name them; they lead to the agent's own copy
   homeShim =
     name: fallback:
-    pkgs.writeShellScriptBin name ''[ -x "$HOME/.local/bin/${name}" ] && exec "$HOME/.local/bin/${name}" "$@"; exec ${fallback} "$@"'';
+    pkgs.writeShellScriptBin name ''
+      [ ! -x "$HOME/.local/share/node-shims/${name}" ] || exec "$HOME/.local/share/node-shims/${name}" "$@"
+      [ ! -x "$HOME/.local/bin/${name}" ] || exec "$HOME/.local/bin/${name}" "$@"
+      exec ${fallback} "$@"
+    '';
   # `podman` and `docker` hand their work to Podman's own service. Otherwise a container loses its network when the chat or
   # command that started it ends. Not a variable for everything: Podman's service and health checks must not see it.
   podmanScript = pkgs.writeTextFile {
@@ -284,26 +288,44 @@ let
       fi
       [ -e "$HOME/.config/systemd/user/t3code.service" ] || "$HOME/.local/bin/t3" service install
       # T3 updates Claude, Codex and the other providers itself, when no chat is running and a release is a day old. A person's own choice stays.
+      # The marker keeps the defaults from being applied again after the user changes them.
       f=$HOME/.t3/userdata/settings.json
+      marker=$HOME/.t3/userdata/.senorvps-defaults-v1
       mkdir -p "$HOME/.t3/userdata"
-      [ -s "$f" ] || echo '{}' > "$f"
-      jq '
-        (if type == "object" then . else {} end)
-        | ({ autoUpdateProviders: true, deleteOldToolCalls: true } + .)
-        | .storageCleanup = (
-            {
-              browserArtifactsAfterDays: 14,
-              logsAfterDays: 14,
-              worktreeAfterDays: 14,
-              worktreeSettledAfterDays: 7,
-              worktreeOnDelete: true,
-              worktreeOnMerge: true,
-              worktreeUnchanged: true
-            }
-            + (if (.storageCleanup | type) == "object" then .storageCleanup else {} end)
-          )
-      ' "$f" > "$f.new"
-      mv "$f.new" "$f"
+      if [ ! -e "$marker" ]; then
+        if [ -e "$f" ] && ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+          echo "agent-t3: warning: $f is not a JSON object; leaving it unchanged" >&2
+        else
+          tmp=$(mktemp -p "$HOME/.t3/userdata")
+          src=$f
+          if [ -e "$f" ]; then
+            chmod --reference="$f" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+          else
+            chmod 600 "$tmp"
+            src=-n
+          fi
+          if jq '
+            (({ autoUpdateProviders: true, deleteOldToolCalls: true } + (if type == "object" then . else {} end))
+            | .storageCleanup = (
+                {
+                  browserArtifactsAfterDays: 14,
+                  logsAfterDays: 14,
+                  worktreeAfterDays: 14,
+                  worktreeSettledAfterDays: 7,
+                  worktreeOnDelete: true,
+                  worktreeOnMerge: true,
+                  worktreeUnchanged: true
+                }
+                + (if (.storageCleanup | type) == "object" then .storageCleanup else {} end)
+              ))
+          ' "$src" > "$tmp"; then
+            if mv -f -- "$tmp" "$f"; then touch -- "$marker"; else rm -f -- "$tmp"; echo "agent-t3: warning: could not replace $f" >&2; fi
+          else
+            rm -f -- "$tmp"
+            echo "agent-t3: warning: could not update $f" >&2
+          fi
+        fi
+      fi
       systemctl --user start t3code.service
     '';
   };

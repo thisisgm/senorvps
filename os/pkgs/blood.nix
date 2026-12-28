@@ -21,7 +21,7 @@
 }:
 let
   version = "0.0.25";
-  compiler = stdenv.mkDerivation (finalAttrs: {
+  compiler = stdenv.mkDerivation {
     pname = "blood-compiler";
     inherit version;
     src = fetchurl {
@@ -41,9 +41,9 @@ let
       ln -s $out/libexec/blood $out/bin/blood
       runHook postInstall
     '';
-  });
+  };
 in
-clangStdenv.mkDerivation (finalAttrs: {
+clangStdenv.mkDerivation {
   pname = "blood-tools";
   inherit version;
   src = fetchFromGitHub {
@@ -95,4 +95,4 @@ clangStdenv.mkDerivation (finalAttrs: {
     mainProgram = "jq";
     platforms = [ "x86_64-linux" ];
   };
-})
+}

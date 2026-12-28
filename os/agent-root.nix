@@ -83,6 +83,7 @@ let
       pkgs.coreutils
       pkgs.findutils
       pkgs.gawk
+      pkgs.gnugrep
     ];
     text = ''
       r=${root}
@@ -96,24 +97,46 @@ let
       ln -sfn . lib/x86_64-linux-gnu
       ln -sfn /home/agent/.local/bin local/bin
       ln -sfn ${pkgs.tzdata}/share/zoneinfo share/zoneinfo
-      # Keep the system's entries in a managed block; lines the agent added outside it survive every update
+      # Keep the system's entries in a managed block first; lines the agent added outside it survive every update.
+      # Writing in place keeps the inode that running user@1000 sessions have mapped.
       hosts=$r/etc/hosts
       tmp=$hosts.new
+      tailf=$hosts.tail
       if [ -e "$hosts" ]; then
-        awk '
-          $0 == "# BEGIN SENORVPS HOSTS" { skip = 1; next }
-          $0 == "# END SENORVPS HOSTS" { skip = 0; next }
-          !skip { print }
-        ' "$hosts" > "$tmp"
+        if grep -q '^# BEGIN SENORVPS HOSTS$' "$hosts"; then
+          awk '
+            $0 == "# BEGIN SENORVPS HOSTS" { skip = 1; next }
+            $0 == "# END SENORVPS HOSTS" { skip = 0; next }
+            !skip { print }
+          ' "$hosts" > "$tailf"
+        else
+          # First migration: drop lines already in /etc/hosts and standard loopback duplicates.
+          awk '
+            function loopback() {
+              if ($1 != "127.0.0.1" && $1 != "::1") return 0
+              for (i = 2; i <= NF; i++) if ($i !~ /^(localhost|ip4-|ip6-)/) return 0
+              return 1
+            }
+            NR == FNR {
+              if ($0 !~ /^[[:space:]]*$/) seen[$0] = 1
+              next
+            }
+            $0 in seen { next }
+            loopback() { next }
+            { print }
+          ' /etc/hosts "$hosts" > "$tailf"
+        fi
       else
-        : > "$tmp"
+        : > "$tailf"
       fi
       {
         echo "# BEGIN SENORVPS HOSTS"
         cat /etc/hosts
         echo "# END SENORVPS HOSTS"
-      } >> "$tmp"
-      mv "$tmp" "$hosts"
+        cat "$tailf"
+      } > "$tmp"
+      cat "$tmp" > "$hosts"
+      rm -f -- "$tmp" "$tailf"
       # The default site as on Ubuntu, once: a person who removes it does not get it back
       if [ ! -e "$r/etc/nginx/nginx.conf" ]; then
         cat ${nginxConf} > "$r/etc/nginx/nginx.conf"
@@ -139,6 +162,13 @@ let
     text = ''
       check() {
         local from=$1 real
+        case "$from" in
+          /home/agent/.config/systemd/user)
+            if [ -L "$from" ] || [ -L /home/agent/.config ] || [ -L /home/agent/.config/systemd ]; then
+              echo "agent-root-check: warning: bind source $from goes through a symlink; skipping" >&2
+              return 0
+            fi ;;
+        esac
         [ ! -L "$from" ] || { echo "agent-root: refusing symlink bind source $from" >&2; exit 1; }
         real=$(realpath -e "$from") || { echo "agent-root: bind source $from is missing" >&2; exit 1; }
         [ "$real" = "$from" ] || { echo "agent-root: refusing redirected bind source $from -> $real" >&2; exit 1; }
@@ -165,6 +195,7 @@ let
         to = "/etc/systemd/system";
       }
     ];
+  etcBinds = lib.filter (b: lib.hasPrefix "/etc/" b.to) binds;
   # A live update puts the new /etc below the old one in the agent's view. This takes the old one off, so running agents see the new one.
   # -i: never call helper programs, since this runs as root where the agent has folders of its own.
   # $1 is the device number of the new /etc. Without that mount in the view, nothing is touched.
@@ -174,6 +205,7 @@ let
       pkgs.coreutils
       pkgs.util-linux
       pkgs.gnugrep
+      pkgs.python3
     ];
     text = ''
       grep -q " $1 / /etc " /proc/self/mountinfo || { echo "agent: new /etc is not in its view, so it arrives at the next restart"; exit 0; }
@@ -181,17 +213,61 @@ let
         [ "$(mountpoint -d /etc)" = "$1" ] && break
         umount -i -l -R /etc || true
       done
-      ${lib.concatMapStrings (b: ''
-        from=${lib.escapeShellArg b.from}
-        [ ! -L "$from" ] || { echo "agent: refusing symlink bind source $from" >&2; exit 1; }
-        real=$(realpath -e "$from") || { echo "agent: bind source $from is missing" >&2; exit 1; }
-        [ "$real" = "$from" ] || { echo "agent: refusing redirected bind source $from -> $real" >&2; exit 1; }
-        case "$from" in
-          ${root}/* | /home/agent/.config/systemd/user) ;;
-          *) echo "agent: refusing bind source outside the agent root: $from" >&2; exit 1 ;;
-        esac
-        mountpoint -q ${lib.escapeShellArg b.to} || mount -i --bind "$from" ${lib.escapeShellArg b.to}
-      '') (lib.filter (b: lib.hasPrefix "/etc/" b.to) binds)}
+      # Open each bind source one component at a time with O_PATH|O_NOFOLLOW, then bind /proc/self/fd/<fd>.
+      # This leaves no window for a symlink swap between the check and the mount.
+      python3 - <<'PY'
+      import os
+      import stat
+      import subprocess
+
+      root = ${builtins.toJSON root}
+      allowed = (root, "/home/agent/.config/systemd/user")
+      binds = ${builtins.toJSON (map (b: { inherit (b) from to; }) etcBinds)}
+
+
+      def open_nofollow(path):
+          if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
+              raise SystemExit(f"agent: refusing bind source {path}")
+          if not any(path == base or path.startswith(base + "/") for base in allowed):
+              raise SystemExit(f"agent: refusing bind source outside the agent root: {path}")
+          parts = [part for part in path.split("/") if part]
+          fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
+          try:
+              for index, part in enumerate(parts):
+                  flags = os.O_PATH | os.O_NOFOLLOW
+                  if index < len(parts) - 1:
+                      flags |= os.O_DIRECTORY
+                  nfd = os.open(part, flags, dir_fd=fd)
+                  try:
+                      if stat.S_ISLNK(os.fstat(nfd).st_mode):
+                          raise SystemExit(f"agent: refusing symlink bind source {path}")
+                  except BaseException:
+                      os.close(nfd)
+                      raise
+                  os.close(fd)
+                  fd = nfd
+              return fd
+          except OSError as error:
+              os.close(fd)
+              raise SystemExit(f"agent: bind source {path} is missing or unsafe: {error}")
+
+
+      for bind in binds:
+          source = bind["from"]
+          target = bind["to"]
+          descriptor = open_nofollow(source)
+          try:
+              if subprocess.run(["mountpoint", "-q", target]).returncode == 0:
+                  continue
+              result = subprocess.run(
+                  ["mount", "-c", "-i", "--bind", f"/proc/self/fd/{descriptor}", target],
+                  pass_fds=(descriptor,),
+              )
+              if result.returncode != 0:
+                  raise SystemExit(f"agent: could not bind {source} to {target}")
+          finally:
+              os.close(descriptor)
+      PY
     '';
   };
 in
@@ -232,6 +308,9 @@ in
     before = [ "user@1000.service" ];
     requiredBy = [ "user@1000.service" ];
     wantedBy = [ "multi-user.target" ];
+    restartIfChanged = false;
+    stopIfChanged = false;
+    unitConfig.X-StopOnRemoval = false;
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

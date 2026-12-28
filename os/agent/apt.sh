@@ -52,22 +52,56 @@ install_nix() { # <ubuntu name> <attributes> <files to expect>
   done
 }
 
-unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
-  local t d l how pkg=${3:-}; t=$(mktemp -d); dpkg-deb -x "$1" "$t" || return 1
-  [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
-  # What the agent asked for replaces what is there. What it only needs fills gaps.
-  if [ "${2:-}" = auto ]; then how=--skip-old-files; else how=--overwrite-dir; fi
-  for d in bin sbin lib; do [ ! -d "$t/$d" ] || { mkdir -p "$t/usr/$d"; cp -a "$t/$d/." "$t/usr/$d/"; }; done
-  # A folder that is one link into the read-only system becomes a real folder of links, so that files fit beside them
-  (cd "$t" && find usr -type d) | while read -r d; do
-    case $(readlink "/$d") in /*) l=$(readlink "/$d"); rm -f -- "/$d"; mkdir "/$d"; [ ! -d "$l" ] || cp -rs --no-preserve=mode "$l/." "/$d/" ;; esac
+# Creates missing directory components, recording only brand-new real directories.
+make_dirs() { # <file list or empty> <relative directory>
+  local list=$1 path=$2 part cur=''
+  local -a parts
+  IFS=/ read -r -a parts <<< "$path"
+  for part in "${parts[@]}"; do
+    [ -n "$part" ] || continue
+    cur=${cur:+$cur/}$part
+    [ ! -d "/$cur" ] || continue
+    if [ -e "/$cur" ] || [ -L "/$cur" ]; then return 1; fi
+    mkdir -- "/$cur" || return 1
+    [ -z "$list" ] || printf 'd %s\n' "$cur" >> "$list"
   done
-  for d in usr opt srv; do [ ! -d "$t/$d" ] || tar -C "$t/$d" -c . | tar -C "/$d" -x --no-same-owner --keep-directory-symlink "$how" || return 1; done
+}
+
+unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
+  local t pkg=${3:-} auto=0 d rel src dst list
+  t=$(mktemp -d) || return 1
+  if ! dpkg-deb -x "$1" "$t"; then chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
+  [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
+  [ "${2:-}" != auto ] || auto=1
+  for d in bin sbin lib; do
+    [ ! -d "$t/$d" ] || { mkdir -p "$t/usr/$d"; cp -a "$t/$d/." "$t/usr/$d/"; rm -rf -- "${t:?}/$d"; }
+  done
   if [ -n "$pkg" ]; then
     mkdir -p "$STATE/files"
-    (cd "$t" && find usr opt srv -mindepth 1 2>/dev/null | sort) > "$STATE/files/$pkg.list"
+    list=$STATE/files/$pkg.list
+    : > "$list"
+  else
+    list=
   fi
-  chmod -R u+w "$t"; rm -rf -- "${t:?}"
+  while IFS= read -r -d '' src; do
+    rel=${src#"$t"/}
+    case "/$rel" in */../* | */..) echo "E: refusing unsafe path in package: $rel" >&2; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1 ;; esac
+    if [ -L "$src" ] || [ ! -d "$src" ]; then
+      case "$rel" in */*) make_dirs "$list" "${rel%/*}" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; } ;; esac
+      dst=/$rel
+      if [ -e "$dst" ] || [ -L "$dst" ]; then
+        [ "$auto" = 0 ] || continue
+        if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
+        rm -f -- "$dst" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      fi
+      cp -a -- "$src" "$dst" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      [ -z "$list" ] || printf 'f %s\n' "$rel" >> "$list"
+    else
+      make_dirs "$list" "$rel" || { chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+    fi
+  done < <((for d in usr opt srv; do [ ! -d "$t/$d" ] || find "$t/$d" -mindepth 1 -print0; done) | sort -z)
+  chmod -R u+w "$t" 2>/dev/null || true
+  rm -rf -- "${t:?}"
 }
 
 # Downloads every Ubuntu file that the named packages lead to, many at once. install_deb checks and unpacks them.
@@ -162,17 +196,31 @@ start_service() {
 }
 
 remove_one() { # links that now lead nowhere go with the package
-  local p a f u; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] || { say "Package '$p' is not installed, so not removed"; return 0; }
+  local p a f u line rel; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] || { say "Package '$p' is not installed, so not removed"; return 0; }
   u=$(service_of "$p")
   rm -f -- "$HOME/.config/systemd/user/default.target.wants/$u.service" "$HOME/.config/systemd/user/multi-user.target.wants/$u.service"
   systemctl --user disable --now "$u" >/dev/null 2>&1 || true
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   if [ -e "$STATE/files/$p.list" ]; then
-    while IFS= read -r f; do
-      case "$f" in usr/* | opt/* | srv/*) ;; *) continue ;; esac
-      case "/$f" in */../* | */..) continue ;; esac
-      if [ -L "/$f" ] || [ -f "/$f" ]; then rm -f -- "/$f"
-      elif [ -d "/$f" ]; then rmdir --ignore-fail-on-non-empty "/$f" 2>/dev/null || true; fi
+    while IFS= read -r line; do
+      case "$line" in
+        "d "*) continue ;;
+        "f "*) rel=${line#f } ;;
+        *) rel=$line; case "$rel" in */ | usr/sbin | usr/lib/x86_64-linux-gnu) continue ;; esac ;;
+      esac
+      case "$rel" in "" | /* | *../* | */..) continue ;; esac
+      case "$rel" in usr/* | opt/* | srv/*) ;; *) continue ;; esac
+      if [ -f "/$rel" ] || [ -L "/$rel" ]; then rm -f -- "/$rel"; fi
+    done < "$STATE/files/$p.list"
+    while IFS= read -r line; do
+      case "$line" in
+        "f "*) continue ;;
+        "d "*) rel=${line#d } ;;
+        *) rel=$line; case "$rel" in */) continue ;; esac ;;
+      esac
+      case "$rel" in "" | /* | *../* | */..) continue ;; esac
+      case "$rel" in usr/* | opt/* | srv/*) ;; *) continue ;; esac
+      if [ -d "/$rel" ] && [ ! -L "/$rel" ]; then rmdir -- "/$rel" 2>/dev/null || true; fi
     done < <(sort -r "$STATE/files/$p.list")
     rm -f -- "$STATE/files/$p.list"
   fi
@@ -219,7 +267,7 @@ dpkg_main() {
         for p in "$@"; do if is_installed "$p"; then echo "ii  $p  nix  amd64"; else echo "dpkg-query: no packages found matching $p" >&2; r=1; fi; done; return $r ;;
     -L | --listfiles) shift; local p f a line kind what found r=0; for p in "$@"; do
         p=$(clean_name "$p")
-        if [ -e "$STATE/files/$p.list" ]; then sed 's|^|/|' "$STATE/files/$p.list"; continue; fi
+        if [ -e "$STATE/files/$p.list" ]; then sed -E 's/^[fd] //; s|^|/|' "$STATE/files/$p.list"; continue; fi
         found=0; line=$(row "$p") || true; kind=$(cut -f2 <<<"$line"); what=$(cut -f3 <<<"$line")
         if [ "$kind" = nix ] || [ "$kind" = meta ]; then
           for a in $what; do
@@ -232,11 +280,20 @@ dpkg_main() {
         fi
         [ "$found" = 1 ] || { echo "dpkg-query: package '$p' is not installed" >&2; r=1; }
       done; return $r ;;
-    -S | --search) shift; local pat rel l pkg f target attr owner found p r=0; for pat in "$@"; do
+    -S | --search) shift; local pat rel l pkg f target attr owner found p bin r=0; for pat in "$@"; do
         found=0; rel=${pat#/}
+        bin=""
+        case "$pat" in
+          /usr/bin/* | usr/bin/* | /bin/* | bin/*) bin=${pat##*/} ;;
+          */*) ;;
+          "") ;;
+          *) bin=$pat ;;
+        esac
+        case "$bin" in "" | */*) bin="" ;; esac
         for l in "$STATE"/files/*.list; do
           [ -e "$l" ] || continue; pkg=$(basename "$l" .list)
           while IFS= read -r f; do
+            case "$f" in "f "* | "d "*) f=${f#??} ;; esac
             case "/$f" in *"$pat"*) printf '%s: /%s\n' "$pkg" "$f"; found=1 ;; esac
           done < "$l"
         done
@@ -244,6 +301,7 @@ dpkg_main() {
           [ -e "$f" ] || [ -L "$f" ] || continue
           target=$(readlink -f "$f" 2>/dev/null || true); [ -n "$target" ] || continue
           attr=${f##*/}; attr=${attr%.*}; owner=$(root_owner "$attr")
+          if [ -n "$bin" ] && [ -e "$target/bin/$bin" ]; then printf '%s: /usr/bin/%s\n' "$owner" "$bin"; found=1; fi
           case "$target" in *"$pat"*) printf '%s: %s\n' "$owner" "$target"; found=1 ;; esac
           [ ! -d "$target" ] || [ -z "$rel" ] || while IFS= read -r p; do
             [ -n "$p" ] || continue
@@ -301,7 +359,9 @@ update_alternatives() {
       shift
       [ $# -ge 2 ] || return 0
       name=$1; path=$2
-      if [ ! -L "$name" ] && [ -e "$store/$name.link" ]; then link=$(cat "$store/$name.link"); else link=$name; fi
+      case "$name" in "" | */*) echo "update-alternatives: error: no alternatives for $name" >&2; return 1 ;; esac
+      if [ ! -e "$store/$name.link" ]; then echo "update-alternatives: error: no alternatives for $name" >&2; return 1; fi
+      link=$(cat "$store/$name.link")
       mkdir -p "$(dirname "$link")"
       ln -sfn "$path" "$link" ;;
     --remove)

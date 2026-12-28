@@ -26,6 +26,38 @@ unit_file() {
 }
 
 while [ $# -gt 0 ]; do
+  if [[ $1 =~ ^-([xefrqakmlbP]+)u(.*)$ ]]; then
+    orig=$1
+    flags=${BASH_REMATCH[1]}
+    rest=${BASH_REMATCH[2]}
+    if [ -z "$rest" ]; then
+      if [ $# -ge 2 ]; then
+        unit=$2
+        if unit_file "$unit"; then
+          args+=("-$flags" "--user-unit" "$unit")
+          have_user=1
+        else
+          args+=("$orig" "$unit")
+          have_system=1
+        fi
+        shift 2
+      else
+        args+=("$orig")
+        shift
+      fi
+    else
+      unit=${rest#=}
+      if [ -n "$unit" ] && unit_file "$unit"; then
+        args+=("-$flags" "--user-unit" "$unit")
+        have_user=1
+      else
+        args+=("$orig")
+        have_system=1
+      fi
+      shift
+    fi
+    continue
+  fi
   case $1 in
     --)
       args+=("$@")
