@@ -1070,10 +1070,14 @@ in
     paths = [
       "/home"
       "/persist/vps/server.toml"
-      "/persist/vps/release.pub"
       "/var/cron"
       "/var/lib/vps"
     ];
+    dynamicFilesFrom = ''
+      if [ -s /persist/vps/release.pub ]; then
+        printf '%s\n' /persist/vps/release.pub
+      fi
+    '';
     # Skip only what can be downloaded again without anybody noticing. Programs the agent installed are kept. Not --exclude-caches: uv marks every Python environment as a cache. Named container volumes are backed up; writable overlay* layers are excluded.
     exclude = [
       "node_modules"
@@ -1133,19 +1137,6 @@ in
       TimeoutStartSec = "6h";
     };
   };
-  # The built system keeps its own flake source, including host scripts such as restore.sh.
-  environment.etc."vps/source".source = lib.mkForce (
-    lib.fileset.toSource {
-      root = ./..;
-      fileset = lib.fileset.unions [
-        ../flake.nix
-        ../flake.lock
-        ../server.toml
-        ./.
-        ../host
-      ];
-    }
-  );
   systemd.tmpfiles.settings.vps-secrets = {
     "/persist/vps/secrets".d.mode = "0700";
     "/persist/vps/secrets/backup.env".f.mode = "0600";

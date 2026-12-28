@@ -73,7 +73,8 @@ done
 
 source_hash() {
   {
-    tar -C "$SRC_DIR" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -cf - flake.nix flake.lock server.toml os | sha256sum | cut -d' ' -f1
+    tar -C "$SRC_DIR" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+      -cf - flake.nix flake.lock server.toml os host/restore.sh | sha256sum | cut -d' ' -f1
     printf '%s\n' "$KERNEL" "$TUNED_GCC"
   } | sha256sum | cut -d' ' -f1
 }

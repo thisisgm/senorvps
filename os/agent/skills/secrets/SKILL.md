@@ -9,7 +9,8 @@ description: Manage project secrets with secretspec, request missing values thro
 - A clean home has no provider backend yet: configure one once with `secretspec config global init`, or pass `--provider <backend>` to commands (for example `age`, `file`, `dotenv`, `onepassword`, or `setec`). Without this, commands fail with `No provider backend configured`.
 - Keep secret declarations in `secretspec.toml`, which is safe to commit. Secret values stay in the configured provider and never in git, `.env` files, logs, or chat.
 - `secretspec init` creates the declarations in `secretspec.toml`. To migrate values from an existing `.env`, use `secretspec import dotenv://.env`.
-- Inspect missing values without revealing secrets using `secretspec check --no-prompt` for non-interactive agent checks.
+- Secretspec 0.22.0 enforces an audit access reason for non-interactive and agent runs when the provider requires one. Pass `--reason "<why>"` or set `SECRETSPEC_REASON="<why>"`.
+- Inspect missing values without revealing secrets using `secretspec check --no-prompt --reason "<why>"`.
 - System backup credentials belong in `/persist/vps/secrets/backup.env`, never in `server.toml`.
 
 ## Request missing secrets
@@ -18,5 +19,5 @@ description: Manage project secrets with secretspec, request missing values thro
 - Never `cat`, `echo`, `printenv`, or log secret values into context, files, or command arguments.
 
 ## Store and run
-- Store a secret delivered as a file directly into `secretspec` without reading it into context, for example `secretspec set <NAME> < "$SECRET_FILE"`, or write it to the configured provider.
-- Run commands that need secrets with `secretspec run -- <cmd>`, adding `--profile <name>` when the project defines profiles.
+- Store a secret delivered as a file without reading it into context using `secretspec set --reason "<why>" <NAME> < "$SECRET_FILE"`, or write it to the configured provider.
+- Run commands that need secrets with `secretspec run --reason "<why>" -- <cmd>`, adding `--profile <name>` when the project defines profiles.

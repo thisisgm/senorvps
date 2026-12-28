@@ -64,6 +64,7 @@
             ./flake.lock
             ./server.toml
             ./os
+            ./host/restore.sh
           ];
         };
         system.extraDependencies = [

@@ -19,7 +19,7 @@ Configuration options:
   --t3-first <version>              initial T3 Code version (default 0.1.17)
   --channel <url>                   update release channel URL (optional)
   --channel-key <key>               Nix cache public key for the channel
-  --release-key <key>               minisign release public key (required with --channel)
+  --release-key <key>               minisign release public key for a direct install with an update channel
   --backup-to <repo>                restic repository URL or path (optional)
   --fleet-slot <0..6>               fleet stagger slot (default 0)
   --fleet-peers <csv>               comma-separated fleet peers (optional)
@@ -27,6 +27,7 @@ Configuration options:
 Installer options:
   --server-toml <path>              skip the wizard and use an existing server.toml
   --pub <url>                       delegate to a signed channel installer at <url>
+  --pub-sha256 <64-hex>             trusted SHA-256 of the installer at <url>/install.sh (required with --pub)
   --flake <ref>                     flake ref for direct build mode
                                     (default github:thisisgm/senorvps/main)
   --tailscale-authkey-file <path>   join Tailscale before reboot with this auth key
@@ -41,7 +42,7 @@ Installer options:
   -h, --help                        show this help
 
 Environment:
-  VPS_NAME, VPS_TIMEZONE, VPS_SSH_KEYS_FILE, SENORVPS_PUB_URL,
+  VPS_NAME, VPS_TIMEZONE, VPS_SSH_KEYS_FILE, SENORVPS_PUB_URL, SENORVPS_PUB_SHA256,
   RESTIC_PASSWORD_FILE or RESTIC_PASSWORD for --restore
 EOF
 }
@@ -69,6 +70,7 @@ fleet_peers_csv=
 peers=()
 server_toml_file=
 pub=${SENORVPS_PUB_URL:-}
+pub_sha256=${SENORVPS_PUB_SHA256:-}
 flake_ref=github:thisisgm/senorvps/main
 ts_authkey_file=${TS_AUTHKEY_FILE:-}
 ts_login_server=${TS_LOGIN_SERVER:-}
@@ -413,10 +415,13 @@ toml_escape() {
 }
 
 validate_toml_file() {
-  local file=$1
+  local file=$1 require_release_key=${2:-0}
   [ -r "$file" ] || die "server.toml is not readable: $file"
-  command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$file" <<'PY' || die "server.toml validation failed: $file"
+  if ! command -v python3 >/dev/null 2>&1; then
+    [ "$require_release_key" -eq 0 ] || die "python3 is required to check updates.channel: stop, nothing changed"
+    return 0
+  fi
+  python3 - "$file" "$require_release_key" <<'PY' || die "server.toml validation failed: $file"
 import re, sys
 
 def bad(message):
@@ -429,104 +434,116 @@ try:
 except ImportError:
     tomllib = None
 
-if tomllib is None:
-    def strip_comment(line):
-        in_str = False
-        esc = False
-        out = []
-        for ch in line:
-            if in_str:
-                out.append(ch)
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            else:
-                if ch == '"':
-                    in_str = True
-                    out.append(ch)
-                elif ch == "#":
+def fallback_load(text):
+    # The installer schema needs tables, scalars, and arrays of strings.
+    text = text.replace("\r\n", "\n")
+    basic = r'"(?:[^"\\\x00-\x08\x0a-\x1f\x7f]|\\(?:["\\btnfr]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}))*"'
+    literal = r"'[^'\x00-\x08\x0a-\x1f\x7f]*'"
+    string = rf"(?:{basic}|{literal})"
+    key = rf"(?:[A-Za-z0-9_-]+|{string})"
+    integer = r"(?:0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|[+-]?(?:0|[1-9](?:_?[0-9])*))"
+    comment = r"#[^\x00-\x08\x0a-\x1f\x7f]*"
+    gap = rf"(?:[ \t\n]|{comment})*"
+    pos = 0
+    data = {}
+    section = ()
+    explicit_tables = set()
+    dotted_tables = set()
+
+    def take(pattern):
+        nonlocal pos
+        match = re.compile(pattern).match(text, pos)
+        if match:
+            pos = match.end()
+            return match.group()
+
+    def expect(pattern, message):
+        token = take(pattern)
+        if token is None:
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"line {line}: {message}")
+        return token
+
+    def decode(token):
+        if token.startswith("'"):
+            return token[1:-1]
+        if not token.startswith('"'):
+            return token
+
+        def unescape(match):
+            escape = match[1]
+            if escape[0] in "uU":
+                code = int(escape[1:], 16)
+                if 0xD800 <= code <= 0xDFFF:
+                    raise ValueError("invalid Unicode escape")
+                return chr(code)
+            return {'"': '"', "\\": "\\", "b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r"}[escape]
+
+        return re.sub(r"\\(u.{4}|U.{8}|.)", unescape, token[1:-1])
+
+    def key_path():
+        parts = [decode(expect(key, "expected a key"))]
+        while take(r"[ \t]*\.[ \t]*"):
+            parts.append(decode(expect(key, "expected a key after '.'")))
+        return tuple(parts)
+
+    def table_at(parts):
+        table = data
+        for part in parts:
+            table = table.setdefault(part, {})
+            if not isinstance(table, dict):
+                raise ValueError("table conflicts with an existing value")
+        return table
+
+    def value():
+        if take(r"\["):
+            values = []
+            take(gap)
+            while not take(r"\]"):
+                values.append(decode(expect(string, "expected a quoted string in array")))
+                take(gap)
+                if not take(","):
+                    expect(r"\]", "expected ',' or ']'")
                     break
-                else:
-                    out.append(ch)
-        if in_str:
-            bad("unterminated string")
-        return "".join(out).strip()
+                take(gap)
+            return values
+        token = take(string)
+        if token is not None:
+            return decode(token)
+        token = take("true|false")
+        if token:
+            return token == "true"
+        return int(expect(integer, "invalid value"), 0)
 
-    def bracket_delta(text):
-        delta = 0
-        in_str = False
-        esc = False
-        for ch in text:
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            else:
-                if ch == '"':
-                    in_str = True
-                elif ch == "[":
-                    delta += 1
-                elif ch == "]":
-                    delta -= 1
-        return delta
-
-    depth = 0
-    saw_section = False
-    with open(path, encoding="utf-8") as fh:
-        for number, raw in enumerate(fh, 1):
-            line = strip_comment(raw.rstrip("\n"))
-            if not line:
-                continue
-            if depth > 0:
-                if line.startswith("["):
-                    bad(f"line {number}: unexpected section header inside array")
-                depth += bracket_delta(line)
-                if depth < 0:
-                    bad(f"line {number}: unbalanced brackets")
-                continue
-            if line.startswith("["):
-                if not re.match(r"^\[[A-Za-z0-9_.-]+\]$", line):
-                    bad(f"line {number}: invalid section header")
-                saw_section = True
-                continue
-            m = re.match(r"^([A-Za-z0-9_-]+)\s*=\s*(.+)$", line)
-            if not m:
-                bad(f"line {number}: invalid key=value line")
-            value = m.group(2).strip()
-            if not value:
-                bad(f"line {number}: missing value")
-            delta = bracket_delta(value)
-            if value.startswith("["):
-                depth += delta
-                if depth < 0:
-                    bad(f"line {number}: unbalanced brackets")
-            elif delta != 0:
-                bad(f"line {number}: unbalanced brackets")
-            elif value.startswith('"'):
-                if not re.match(r'^"(?:[^"\\]|\\.)*"$', value):
-                    bad(f"line {number}: invalid string value")
-            elif value in ("true", "false"):
-                pass
-            elif re.match(r"^-?[0-9]+$", value):
-                pass
-            else:
-                bad(f"line {number}: invalid value")
-    if depth != 0:
-        bad("unbalanced brackets")
-    if not saw_section:
-        bad("missing section header")
-    sys.exit(0)
+    while True:
+        take(gap)
+        if pos == len(text):
+            return data
+        if take(r"\[[ \t]*"):
+            section = key_path()
+            expect(r"[ \t]*\]", "invalid table header")
+            if section in explicit_tables or section in dotted_tables:
+                raise ValueError("duplicate table")
+            explicit_tables.add(section)
+            table_at(section)
+        else:
+            parts = section + key_path()
+            expect(r"[ \t]*=[ \t]*", "expected '='")
+            for depth in range(len(section) + 1, len(parts)):
+                parent = parts[:depth]
+                if parent in explicit_tables:
+                    raise ValueError("dotted key conflicts with an existing table")
+                dotted_tables.add(parent)
+            table = table_at(parts[:-1])
+            if parts[-1] in table:
+                raise ValueError("duplicate key")
+            table[parts[-1]] = value()
+        expect(rf"[ \t]*(?:{comment})?(?:\n|$)", "unexpected text at end of line")
 
 try:
     with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-except Exception as exc:
+        data = tomllib.load(fh) if tomllib else fallback_load(fh.read().decode("utf-8"))
+except (OSError, ValueError) as exc:
     bad("cannot parse TOML: " + str(exc))
 
 name = data.get("name")
@@ -561,6 +578,8 @@ if isinstance(updates, dict):
         bad("updates.keys is invalid")
     if channel and not ukeys:
         bad("updates.channel requires at least one public key in updates.keys")
+    if channel and sys.argv[2] == "1":
+        bad("updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed")
 backup = data.get("backup", {})
 if isinstance(backup, dict):
     dest = backup.get("to", "")
@@ -702,8 +721,13 @@ disk_ok() {
   done <<< "$types"
 }
 
-direct_preflight() {
+install_preflight() {
   [ "$(id -u)" -eq 0 ] || die "install.sh must run as root (use sudo)"
+  if [ -e /persist ] && [ ! -L /persist ]; then die "/persist exists already: stop, nothing changed"; fi
+  if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
+}
+
+direct_preflight() {
   [ "$(uname -s)" = Linux ] || die "install.sh must run on Linux"
   host_arch=$(uname -m)
   case $host_arch in
@@ -723,8 +747,6 @@ direct_preflight() {
   if [ -e /nix ] && [ ! -e /nix/unpacked ] && [ ! -e /nix/.senorvps-managed ]; then
     die "/nix exists already: stop, nothing changed"
   fi
-  if [ -e /persist ] && [ ! -L /persist ]; then die "/persist exists already: stop, nothing changed"; fi
-  if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
 }
 
 ensure_prereqs() {
@@ -888,7 +910,7 @@ join_required() {
 
 check_tailscale_ready() {
   if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" -ne 1 ] && [ ! -e /nixos/vps/tailscale-joined ]; then
-    if [ "$assume_yes" -eq 1 ] || ! ( : </dev/tty ) 2>/dev/null; then
+    if [ "$assume_yes" -eq 1 ] || [ -z "$tty_src" ]; then
       join_required
     fi
   fi
@@ -997,10 +1019,8 @@ direct_install() {
   cp -- "$toml_src" /nixos/vps/server.toml || die "cannot copy server.toml: stop"
   if [ -n "$release_key" ]; then
     printf '%s\n' "$release_key" > /nixos/vps/release.pub
-  elif [ ! -e /nixos/vps/release.pub ]; then
-    : > /nixos/vps/release.pub
+    chmod 0644 /nixos/vps/release.pub
   fi
-  chmod 0644 /nixos/vps/release.pub
   mid=
   if [ -r /etc/machine-id ]; then mid=$(tr -d '\n' < /etc/machine-id); fi
   if [ -z "$mid" ]; then mid=$(tr -d '-' < /proc/sys/kernel/random/uuid); fi
@@ -1187,6 +1207,12 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --pub=*) pub=${1#*=}; shift ;;
+    --pub-sha256)
+      [ $# -ge 2 ] || die "--pub-sha256 needs a value"
+      pub_sha256=$2
+      shift 2
+      ;;
+    --pub-sha256=*) pub_sha256=${1#*=}; shift ;;
     --flake)
       [ $# -ge 2 ] || die "--flake needs a value"
       flake_ref=$2
@@ -1221,11 +1247,17 @@ while [ $# -gt 0 ]; do
     --reboot) do_reboot=1; shift ;;
     --no-reboot) do_reboot=0; shift ;;
     --dry-run)
-      [ $# -ge 2 ] || die "--dry-run needs a value"
+      if [ $# -lt 2 ] || [ -z "$2" ] || [[ $2 == -* ]]; then
+        die "--dry-run needs a value: stop, nothing changed"
+      fi
       dry_run=$2
       shift 2
       ;;
-    --dry-run=*) dry_run=${1#*=}; shift ;;
+    --dry-run=*)
+      dry_run=${1#*=}
+      [ -n "$dry_run" ] || die "--dry-run needs a value: stop, nothing changed"
+      shift
+      ;;
     -y|--yes) assume_yes=1; shift ;;
     *) die "unknown option: $1 (use --help)" ;;
   esac
@@ -1266,28 +1298,21 @@ if [ -n "$restore_repo" ] && ! valid_token "$restore_repo"; then
   die "--restore must be a single repository URL or path"
 fi
 if [ -n "$dry_run" ]; then
-  [ -n "$dry_run" ] || die "--dry-run needs an output path"
   if [ -d "$dry_run" ]; then die "--dry-run path is a directory: $dry_run"; fi
-fi
-check_tailscale_ready
-
-if [ -z "$dry_run" ]; then
-  if [ -n "$pub" ]; then
-    [ "$(id -u)" -eq 0 ] || die "install.sh must run as root (use sudo)"
-  else
-    direct_preflight
+else
+  if [ -n "$pub" ] && ! [[ $pub_sha256 =~ ^[0-9A-Fa-f]{64}$ ]]; then
+    die "--pub requires --pub-sha256 <64-hex> or SENORVPS_PUB_SHA256: stop, nothing changed"
   fi
+  install_preflight
 fi
 
 workdir=$(mktemp -d) || die "cannot create temporary directory"
+toml_src=$workdir/server.toml
 
 if [ -n "$server_toml_file" ]; then
-  validate_toml_file "$server_toml_file"
-  toml_src=$server_toml_file
+  cp -- "$server_toml_file" "$toml_src" || die "cannot read server.toml: $server_toml_file"
 elif [ -n "$restore_repo" ]; then
-  toml_src=$workdir/server.toml
   write_restore_bootstrap_toml "$toml_src"
-  validate_toml_file "$toml_src"
 else
   if [ -n "$name" ]; then
     validate_name "$name" || die "invalid server name: $name"
@@ -1383,7 +1408,7 @@ else
         fi
         echo "A cache public key is required when a channel is set." >&2
       done
-      if [ -z "$pub" ]; then
+      if [ -z "$pub" ] && [ -z "$dry_run" ]; then
         while :; do
           if [ -n "$release_key" ]; then
             prompt_line "Minisign release public key (required, Enter to keep current): " "$release_key"
@@ -1394,9 +1419,7 @@ else
             release_key=$reply
             break
           fi
-          if [ "$read_ok" -eq 0 ] || [ -z "$tty_src" ]; then
-            die "updates.channel requires a minisign release public key via --release-key"
-          fi
+          if [ "$read_ok" -eq 0 ] || [ -z "$tty_src" ]; then break; fi
           echo "A minisign release public key is required when a channel is set." >&2
         done
       fi
@@ -1439,12 +1462,6 @@ else
     validate_channel "$channel" || die "invalid update channel URL: $channel"
     [ -n "$channel_key" ] || die "updates.channel requires at least one public key in updates.keys"
     valid_token "$channel_key" || die "invalid channel public key"
-    if [ -z "$pub" ]; then
-      [ -n "$release_key" ] || die "updates.channel requires a minisign release public key via --release-key"
-      valid_token "$release_key" || die "invalid release public key: $release_key"
-    elif [ -n "$release_key" ] && ! valid_token "$release_key"; then
-      die "invalid release public key: $release_key"
-    fi
   else
     if [ -n "$channel_key" ] || [ -n "$release_key" ]; then die "--channel-key and --release-key require --channel"; fi
   fi
@@ -1455,13 +1472,20 @@ else
   [[ $t3_first =~ $t3_re ]] || die "invalid T3 Code version: $t3_first"
   [[ $fleet_slot =~ ^[0-6]$ ]] || die "fleet slot must be 0..6: $fleet_slot"
   parse_peers "$fleet_peers_csv" || die "invalid fleet peers: $fleet_peers_csv"
-  toml_src=$workdir/server.toml
   write_toml "$toml_src"
-  validate_toml_file "$toml_src"
 fi
 
-if [ -n "$dry_run" ]; then
-  validate_toml_file "$toml_src"
+if [ -n "$release_key" ]; then
+  valid_token "$release_key" || die "invalid release public key: $release_key"
+fi
+require_release_key=0
+if [ -z "$pub" ] && [ -z "$dry_run" ] && [ -z "$release_key" ]; then require_release_key=1; fi
+validate_toml_file "$toml_src" "$require_release_key"
+
+if [ -z "$dry_run" ]; then
+  check_tailscale_ready
+  if [ -z "$pub" ]; then direct_preflight; fi
+else
   copy_atomic "$toml_src" "$dry_run"
   echo "Wrote $dry_run"
   exit 0
@@ -1483,7 +1507,10 @@ fi
 if [ -n "$pub" ]; then
   script_tmp=$(mktemp) || die "cannot create temporary file"
   chmod 0700 "$script_tmp"
-  curl -fsSL "$pub/install.sh" -o "$script_tmp" || die "download of $pub/install.sh failed: stop"
+  pub_installer="${pub%/}/install.sh"
+  curl -fsSL -o "$script_tmp" -- "$pub_installer" || die "download of $pub_installer failed: stop"
+  actual_sha256=$(sha256sum < "$script_tmp") || die "cannot hash the downloaded installer: stop, nothing changed"
+  [ "${actual_sha256%% *}" = "${pub_sha256,,}" ] || die "downloaded installer SHA-256 mismatch: stop, nothing changed"
   delegate_args=(--pub "$pub" --deadline "$deadline")
   if [ -z "$restore_repo" ]; then
     delegate_args+=(--server-toml "$toml_src")

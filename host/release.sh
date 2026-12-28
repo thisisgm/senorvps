@@ -30,11 +30,13 @@ mkdir -p "$STATE_DIR/run" "$STATE_DIR/pub/channel"
 rev=$(nix eval --raw --impure --expr "(builtins.fromJSON (builtins.readFile \"$SRC_DIR/flake.lock\")).nodes.nixpkgs.locked.rev")
 [ -n "$rev" ] && [ "$rev" != null ] || { echo "no nixpkgs rev in $SRC_DIR/flake.lock" >&2; exit 1; }
 M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/${rev}#minisign^out" | head -1)/bin/minisign   # same version as on the servers
-rm -rf -- "$STATE_DIR/rel/$v"
-mkdir -p "$STATE_DIR/rel/$v"
-tar -C "$SRC_DIR" -cf - flake.nix flake.lock server.toml os | tar -C "$STATE_DIR/rel/$v" -xf -
-printf '{\n  version = "%s";\n  break = "%s";\n  kernel = "%s";\n  tuned_gcc = %s;\n}\n' "$v" "$b" "$k" "$tg" > "$STATE_DIR/rel/$v/os/release.nix"
-src=$(nix store add --name source "$STATE_DIR/rel/$v")
+stage="$STATE_DIR/rel/$v"
+rm -rf -- "$stage"
+mkdir -p "$stage/host"
+tar -C "$SRC_DIR" -cf - flake.nix flake.lock server.toml os | tar -C "$stage" -xf -
+cp "$SRC_DIR/host/restore.sh" "$stage/host/restore.sh"
+printf '{\n  version = "%s";\n  break = "%s";\n  kernel = "%s";\n  tuned_gcc = %s;\n}\n' "$v" "$b" "$k" "$tg" > "$stage/os/release.nix"
+src=$(nix store add --name source "$stage")
 sys=$(nix build --no-link --print-out-paths "path:$src#nixosConfigurations.$config_name.config.system.build.toplevel" 2>"$STATE_DIR/run/rel$v.log") || { tail -5 "$STATE_DIR/run/rel$v.log"; exit 1; }
 # No release without its checks. The test starts a container, which Nix allows only with these settings.
 check_config="experimental-features = nix-command flakes auto-allocate-uids cgroups
