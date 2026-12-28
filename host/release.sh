@@ -25,6 +25,7 @@ case "$SYSTEM" in
   aarch64-linux) config_name=server-aarch64 ;;
   *) echo "unsupported system: $SYSTEM" >&2; exit 1 ;;
 esac
+# Building SYSTEM=aarch64-linux needs a native aarch64-linux builder (or binfmt emulation), because replaceDependencies evaluates a derivation for the target system.
 mkdir -p "$STATE_DIR/run" "$STATE_DIR/pub/channel"
 rev=$(nix eval --raw --impure --expr "(builtins.fromJSON (builtins.readFile \"$SRC_DIR/flake.lock\")).nodes.nixpkgs.locked.rev")
 [ -n "$rev" ] && [ "$rev" != null ] || { echo "no nixpkgs rev in $SRC_DIR/flake.lock" >&2; exit 1; }

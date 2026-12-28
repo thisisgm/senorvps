@@ -10,6 +10,7 @@ let
   multiarch = if isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu";
   ccTriple = if isAarch64 then "aarch64_unknown_linux_gnu" else "x86_64_unknown_linux_gnu";
   dynLinker = if isAarch64 then "/lib/ld-linux-aarch64.so.1" else "/lib64/ld-linux-x86-64.so.2";
+  nodeArch = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x64";
   libs = with pkgs; [
     stdenv.cc.cc
     zlib
@@ -195,8 +196,8 @@ let
         t=$(mktemp -d -p ~/.local/share)
         b="https://nodejs.org/dist/latest-v$major.x"
         curl -fsSL "$b/SHASUMS256.txt" -o "$t/sums"
-        f=$(awk '/linux-x64.tar.xz$/{print $2}' "$t/sums")
-        if [ "$f" != "node-$have-linux-x64.tar.xz" ]; then
+        f=$(awk '/linux-${nodeArch}.tar.xz$/{print $2}' "$t/sums")
+        if [ "$f" != "node-$have-linux-${nodeArch}.tar.xz" ]; then
           curl -fsSL -o "$t/$f" "$b/$f"
           (cd "$t" || exit; grep " $f\$" sums | sha256sum -c --quiet -)
           mkdir -p "$t/new"

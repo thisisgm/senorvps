@@ -29,8 +29,9 @@ SERVER_INSTRUCTIONS = (
     "Ubuntu-like Bash. Passwordless sudo, apt-get install, dpkg -i, "
     "systemctl --user, /etc/systemd/system. Preinstalled, no which or "
     "server_info probe: rg fd sd ast-grep tokei delta gh lazygit git "
-    "shellcheck hyperfine just; jq yq sort diff wc sqlite3 pdftotext "
-    "(fast shims); vips (vips thumbnail) magick ffmpeg yt-dlp pigz; "
+    "shellcheck hyperfine just; Data/text: jq, sort, diff, wc (fast "
+    "shims), yq, sqlite3, pdftotext; vips (vips thumbnail) magick "
+    "ffmpeg yt-dlp pigz; "
     "node pnpm bun python3 uv go cargo rustc gcc g++ mold kache docker "
     "podman docker-compose; agent-browser (agent-browser skills get "
     "core), Playwright (channel: \"chrome\"), desktop MCP (screen_info "
@@ -70,6 +71,7 @@ TOOL_NAMES = (
     "mold",
     "gcc",
     "g++",
+    "git",
     "node",
     "pnpm",
     "bun",
@@ -77,10 +79,12 @@ TOOL_NAMES = (
     "uv",
     "go",
     "cargo",
+    "rustc",
     "gh",
     "lazygit",
     "agent-browser",
     "docker",
+    "podman",
     "docker-compose",
     "google-chrome",
 )

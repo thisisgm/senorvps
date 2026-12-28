@@ -15,9 +15,10 @@ case $(uname -m) in
   *) MULTIARCH=x86_64-linux-gnu; DEB_ARCH=amd64 ;;
 esac
 
-row() { grep -m1 -P "^\Q$1\E\t" "$TABLE"; }
+row() { [ "$DEB_ARCH" = amd64 ] || return 1; grep -m1 -P "^\Q$1\E\t" "$TABLE"; }
 say() { [ "${QUIET:-0}" -ge 1 ] || echo "$*"; }
 fail() { echo "E: $*" >&2; return 100; }
+table_error() { echo "apt package tables for $DEB_ARCH are not generated yet; install native packages with nix/uv/cargo/npm or pass a local .deb file" >&2; return 1; }
 clean_name() { local n=${1%%=*}; n=${n%%/*}; n=${n%:"$DEB_ARCH"}; echo "${n%+}"; }   # curl=8.1  curl/stable  curl:amd64
 
 # Links everything below $1 into $2. Never replaces a file: the system's tools and the agent's own files win.
@@ -26,6 +27,7 @@ link_tree() { [ -d "$1" ] && mkdir -p "$2" && cp -Rs --no-preserve=mode --update
 # fetch <attribute> <output>...: gets the store paths and links them at a fixed place, which updates can swap
 fetch() {
   local attr=$1 o p; shift
+  [ "$DEB_ARCH" = amd64 ] || { table_error; return 1; }
   local line; line=$(grep -m1 -P "^\Q$attr\E\t" "$PATHS") || return 1
   for o in "$@"; do
     p=$(tr ' ' '\n' <<<"${line#*$'\t'}" | sed -n "s/^$o=//p"); [ -n "$p" ] || continue
@@ -161,6 +163,7 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
 # Downloads every Ubuntu file that the named packages lead to, many at once. install_deb checks and unpacks them.
 # TABLE line:  figlet-x <tab> deb <tab> pool/f.deb 9f86d0... <tab> bin/x <tab> libc6 libfoo1
 download_all() {
+  [ "$DEB_ARCH" = amd64 ] || { table_error; return 1; }
   mkdir -p "$STATE/debs"
   awk -F'\t' -v names="$*" -v dir="$STATE" -v mirror="$MIRROR" '
     $2 == "deb"  { next_of[$1] = $5; split($3, f, " "); file[$1] = f[1]; hash[$1] = f[2] }
@@ -177,6 +180,7 @@ download_all() {
 }
 
 install_deb() { # <ubuntu name> <path and hash> <dependencies> [auto]: Ubuntu's own file
+  [ "$DEB_ARCH" = amd64 ] || { table_error; return 1; }
   local f r; for f in $3; do [ -n "$(row "$f")" ] && { install_one "$f" auto || return; }; done
   f=$STATE/debs/${2#* }; mkdir -p "$STATE/debs"; good() { echo "${2#* }  $f" | sha256sum -c --quiet - >/dev/null 2>&1; }
   good "$@" || { curl -fsSL -o "$f" "$MIRROR/${2% *}"; good "$@"; } && unpack_deb "$f" "${4:-}" "$(clean_name "$1")"; r=$?; rm -f -- "$f"
@@ -185,6 +189,7 @@ install_deb() { # <ubuntu name> <path and hash> <dependencies> [auto]: Ubuntu's 
 
 install_one() { # <ubuntu name> [auto]
   local p kind what proof deps f line; p=$(clean_name "$1")
+  [ "$DEB_ARCH" = amd64 ] || { table_error; return 1; }
   [ -e "$STATE/pkgs/$p" ] && return 0
   # Some packages need each other in a circle
   case " ${BUSY:=} " in *" $p "*) return 0 ;; esac; BUSY="$BUSY $p"
@@ -290,6 +295,7 @@ remove_one() { # links that now lead nowhere go with the package
 # After a system update: the same packages from the new release. Links in /usr stay, their targets are swapped.
 refresh() {
   local a o r=0 l
+  [ "$DEB_ARCH" = amd64 ] || { table_error; return 1; }
   for l in "$STATE"/roots/*; do [ -L "$l" ] || continue; o=${l##*.}; a=$(basename "${l%.*}"); fetch "$a" "$o" || r=1; done
   # Only when all were fetched: without internet every link looks broken, and deleting them would lose the package
   [ $r != 0 ] || find /usr -xtype l -lname "$STATE/roots/*" -delete; return $r
@@ -463,14 +469,26 @@ exec 9>"$STATE/lock"; case $cmd in install | reinstall | remove | purge | upgrad
 case $cmd in
   install | reinstall)
     # Like apt: an unknown name stops everything before any change
-    for p in "${names[@]}"; do case $p in ./* | /*) ;; *) [ -n "$(row "$(clean_name "$p")")" ] || { fail "Unable to locate package $(clean_name "$p")"; exit 100; } ;; esac; done
+    for p in "${names[@]}"; do
+      case $p in
+        ./* | /*) ;;
+        *)
+          [ "$DEB_ARCH" = amd64 ] || { table_error; exit 1; }
+          [ -n "$(row "$(clean_name "$p")")" ] || { fail "Unable to locate package $(clean_name "$p")"; exit 100; }
+          ;;
+      esac
+    done
     [ $DRY = 1 ] && exit 0
-    download_all "${names[@]}"
+    [ "$DEB_ARCH" != amd64 ] || download_all "${names[@]}"
     for p in "${names[@]}"; do case $p in ./* | /*) dpkg_main -i "$p" ;; *) install_one "$p" ;; esac || exit 100; done ;;
   remove | purge) for p in "${names[@]}"; do remove_one "$p"; done ;;
   upgrade | full-upgrade | dist-upgrade | senorvps-refresh) refresh ;;
-  search) grep -iP "^[^\t]*\Q${names[0]:-}\E" "$TABLE" | cut -f1 | head -n 60 ;;
-  show | policy | madison) for p in "${names[@]}"; do [ -n "$(row "$p")" ] || { fail "No packages found"; exit 100; }; printf 'Package: %s\nInstalled: %s\n' "$p" "$(is_installed "$p" && echo yes || echo no)"; done ;;
+  search)
+    [ "$DEB_ARCH" = amd64 ] || { table_error; exit 1; }
+    grep -iP "^[^\t]*\Q${names[0]:-}\E" "$TABLE" | cut -f1 | head -n 60 ;;
+  show | policy | madison)
+    [ "$DEB_ARCH" = amd64 ] || { table_error; exit 1; }
+    for p in "${names[@]}"; do [ -n "$(row "$p")" ] || { fail "No packages found"; exit 100; }; printf 'Package: %s\nInstalled: %s\n' "$p" "$(is_installed "$p" && echo yes || echo no)"; done ;;
   list) installed ;;
   update | autoremove | autoclean | clean | check | build-dep | "") ;;
   *) fail "Invalid operation $cmd"; exit 100 ;;
