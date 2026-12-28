@@ -56,6 +56,7 @@ let
       (plain "ldd")
       pkgs.vps.blood
       pkgs.vps.screens
+      pkgs.vps.senormcp
       pkgs.vps.sh
       (pkgs.vps.ccFront activeGcc)
       (pkgs.runCommand "apt-names" { }

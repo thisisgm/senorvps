@@ -19,7 +19,9 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
+    import json
     import shlex
+    import time
 
     def agent(command: str) -> str:
         return server.succeed("runuser -u agent -- env -i HOME=/home/agent USER=agent bash -lc " + shlex.quote("cd; " + command)).strip()
@@ -43,6 +45,53 @@ pkgs.testers.runNixOSTest {
         assert agent("echo [3,4] | jq -c 'map(.+1)'") == "[4,5]"
         agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc; do $t --version || exit 1; done")
         agent("echo 'int main(){return 0;}' > m.c && gcc m.c -o m && ./m")
+    with subtest("senormcp and skills"):
+        server.succeed("test -e /run/current-system/sw/share/senorvps/skills/senorvps-environment/SKILL.md")
+        server.succeed("grep -Fq senormcp /etc/codex/config.toml")
+        server.succeed("grep -Fq senormcp /etc/opencode/opencode.json")
+        server.succeed("grep -Fq senormcp /etc/claude-code/managed-settings.json")
+        mcp_check = """
+    import json, subprocess
+    p = subprocess.Popen(["/run/current-system/agent/bin/senormcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def rpc(i, method, params=None):
+        msg = {"jsonrpc": "2.0", "id": i, "method": method}
+        if params is not None:
+            msg["params"] = params
+        p.stdin.write(json.dumps(msg) + "\\n")
+        p.stdin.flush()
+        line = p.stdout.readline()
+        assert line, method
+        out = json.loads(line)
+        assert out["id"] == i, out
+        return out
+    init = rpc(1, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    caps = init["result"]["capabilities"]
+    assert "io.modelcontextprotocol/skills" in caps["extensions"], caps
+    assert "resources" in caps and "tools" in caps, caps
+    skills = rpc(2, "skills/list")["result"]["skills"]
+    assert len(skills) == 3, skills
+    uri = "skill://senorvps/senorvps-environment/SKILL.md"
+    text = rpc(3, "resources/read", {"uri": uri})["result"]["contents"][0]["text"]
+    assert "name: senorvps-environment" in text, text[:80]
+    info = rpc(4, "tools/call", {"name": "server_info", "arguments": {}})["result"]
+    assert info.get("isError") is not True, info
+    payload = json.loads(info["content"][0]["text"])
+    assert "senorvps-environment" in payload["skills"], payload
+    p.stdin.close()
+    assert p.wait(timeout=10) == 0
+    """
+        server.succeed("python3 -c " + shlex.quote(mcp_check))
+        user_active = server.succeed("systemctl is-active user@1000.service || true").strip() == "active"
+        if user_active:
+            for _ in range(20):
+                if server.succeed("test -e /home/agent/.agents/skills/senorvps-environment/SKILL.md && echo yes || echo no").strip() == "yes":
+                    break
+                time.sleep(0.5)
+            server.succeed("test -e /home/agent/.agents/skills/senorvps-environment/SKILL.md")
+            server.succeed("test -e /home/agent/.claude/skills/senorvps-environment/SKILL.md")
+            server.succeed("test -e /home/agent/.codex/skills/senorvps-environment/SKILL.md")
+            server.succeed("test -e /home/agent/.config/opencode/skills/senorvps-environment/SKILL.md")
+            server.succeed("test -e /home/agent/.pi/agent/skills/senorvps-environment/SKILL.md")
     with subtest("backup and restore"):
         server.succeed("mkdir -p /persist/vps /var/lib/vps /var/cron; touch /persist/vps/server.toml /persist/vps/release.pub; echo kept > /home/agent/note")
         server.succeed("systemctl start restic-backups-server", "restic-server restore latest --target /tmp/r", "grep kept /tmp/r/home/agent/note")

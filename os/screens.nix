@@ -71,6 +71,10 @@ in
         type = "local";
         command = [ "/usr/bin/agent-screen-mcp" ];
       };
+      mcp.senormcp = {
+        type = "local";
+        command = [ "/usr/bin/senormcp" ];
+      };
     };
     environment.etc."claude-code/managed-settings.json".source =
       (pkgs.formats.json { }).generate "managed-settings.json"
@@ -79,6 +83,10 @@ in
             BASH_ENV = "/etc/agent-shell.sh";
             AGENT_AGENT = "claude";
           };
+          permissions.allow = [
+            "mcp__senormcp__*"
+            "Skill(mcp__senormcp__*)"
+          ];
           # bash skips BASH_ENV when a command has a heredoc from Claude; this makes each command read it
           hooks.SessionStart = [
             {
@@ -96,6 +104,10 @@ in
       developer_instructions = builtins.readFile ./agent/manual.md;
       mcp_servers.desktop = {
         command = "/usr/bin/agent-screen-mcp";
+        default_tools_approval_mode = "approve";
+      };
+      mcp_servers.senormcp = {
+        command = "/usr/bin/senormcp";
         default_tools_approval_mode = "approve";
       };
     };

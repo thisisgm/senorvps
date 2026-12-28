@@ -150,6 +150,24 @@ let
     text = ''
       umask 022
       mkdir -p ~/.local/{bin,share,lib,state} ~/.local/share/node-shims ~/projects
+      # Local SenorVPS skills for every harness. Never replace a skill the agent or user created.
+      skills=/run/current-system/sw/share/senorvps/skills
+      for d in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.config/opencode/skills" "$HOME/.pi/agent/skills"; do
+        mkdir -p "$d"
+        for s in "$skills"/*; do
+          [ -d "$s" ] || continue
+          name=''${s##*/}
+          dst=$d/$name
+          if [ -L "$dst" ]; then
+            target=$(readlink -- "$dst")
+            case "$target" in
+              /run/current-system/* | /nix/store/*) ln -sfn -- "$s" "$dst" ;;
+            esac
+          elif [ ! -e "$dst" ]; then
+            ln -s -- "$s" "$dst"
+          fi
+        done
+      done
       # Official Node at a fixed path, so scripts and services that save the path keep working. A new server gets the newest long-term
       # version. Later the nightly job brings fixes of the same major version only, because programs are compiled for one.
       n=$HOME/.local/share/node
@@ -221,6 +239,9 @@ let
         CODEX_NON_INTERACTIVE=1 bash "$t/codex-install.sh"
       fi
       jq -e '.mcpServers.desktop' "$HOME/.claude.json" >/dev/null 2>&1 || "$HOME/.local/bin/claude" mcp add --scope user desktop -- /usr/bin/agent-screen-mcp
+      if [ -x "$HOME/.local/bin/claude" ] && ! jq -e '.mcpServers.senormcp' "$HOME/.claude.json" >/dev/null 2>&1; then
+        "$HOME/.local/bin/claude" mcp add --scope user senormcp -- /usr/bin/senormcp
+      fi
     '';
   };
   # After a restore the packages that the agent installed are only names: fetch them, then start their services
@@ -266,6 +287,7 @@ let
       # The marker keeps the defaults from being applied again after the user changes them.
       f=$HOME/.t3/userdata/settings.json
       marker=$HOME/.t3/userdata/.senorvps-defaults-v1
+      mcp_marker=$HOME/.t3/userdata/.senorvps-mcp-v1
       mkdir -p "$HOME/.t3/userdata"
       if [ ! -e "$marker" ]; then
         if [ -s "$f" ] && ! jq -se 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
@@ -300,6 +322,35 @@ let
           fi
           if [ "$ok" = 1 ]; then
             if mv -f -- "$tmp" "$f"; then touch -- "$marker"; else rm -f -- "$tmp"; echo "agent-t3: warning: could not replace $f" >&2; fi
+          else
+            rm -f -- "$tmp"
+            echo "agent-t3: warning: could not update $f" >&2
+          fi
+        fi
+      fi
+      if [ ! -e "$mcp_marker" ]; then
+        if [ -s "$f" ] && jq -se 'length == 1 and (.[0] | type == "object") and (.[0].mcpServers | type == "object") and (.[0].mcpServers | has("senormcp"))' "$f" >/dev/null 2>&1; then
+          touch -- "$mcp_marker"
+        elif [ -s "$f" ] && ! jq -se 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
+          echo "agent-t3: warning: $f is not a JSON object; leaving it unchanged" >&2
+        else
+          tmp=$(mktemp -p "$HOME/.t3/userdata")
+          if [ -e "$f" ]; then
+            chmod --reference="$f" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+          else
+            chmod 600 "$tmp"
+          fi
+          mcp_filter='
+            .mcpServers = ((.mcpServers // {}) | if has("senormcp") then . else . + {"senormcp": {"enabled": true, "transport": {"type": "stdio", "command": "/usr/bin/senormcp", "args": [], "env": []}}} end)
+          '
+          ok=1
+          if [ -s "$f" ]; then
+            if ! jq "$mcp_filter" "$f" > "$tmp"; then ok=0; fi
+          else
+            if ! jq -n "$mcp_filter" > "$tmp"; then ok=0; fi
+          fi
+          if [ "$ok" = 1 ]; then
+            if mv -f -- "$tmp" "$f"; then touch -- "$mcp_marker"; else rm -f -- "$tmp"; echo "agent-t3: warning: could not replace $f" >&2; fi
           else
             rm -f -- "$tmp"
             echo "agent-t3: warning: could not update $f" >&2
@@ -487,6 +538,7 @@ in
         coreutils
         vps.coreutils
         vps.agent-browser
+        vps.senormcp
         (rustShim "cargo")
         (rustShim "rustc")
         (rustShim "rustup")

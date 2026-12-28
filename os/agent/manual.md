@@ -1,6 +1,7 @@
 # This server
 
 - It works like an ordinary Ubuntu server, and commands run in Bash. `sudo`, `apt-get install`, `dpkg -i`, `systemctl` and `/etc/systemd/system` work without a password. If a tool is missing, install it.
+- `senormcp` (MCP tools and skills) and the local SenorVPS skills describe the server environment, browser and screens, and services.
 - Already here: `rg`, `fd`, `sd`, `ast-grep` (search and rewrite code by structure), `jq`, `yq`, `gh`, `delta`, `just`, `hyperfine`, `shellcheck`, `sqlite3`, `ffmpeg`, `magick`, `vips` (`vips thumbnail in.jpg out.jpg 1200` shrinks big photos about 3 times faster than `magick`), `pdftotext`, `yt-dlp`, Node, `pnpm`, `bun`, Python, `uv`, Go, Rust, C and C++. Global installs with `npm`, `pnpm`, `bun`, `uv tool`, `pip`, `go install` and `cargo install` work at once in every shell.
 - Use the package manager that the project's lock file names. For Python without one, use `uv`.
 - Services run as your own user and start again after a restart of the server. PostgreSQL, Redis, MariaDB and nginx start when you install them.

@@ -245,6 +245,7 @@ programs
   blood = callPackage ./blood.nix { file = newest.blood; };
   screens = callPackage ./screens.nix { };
   agent-browser = callPackage ./agent-browser.nix { file = newest.agent-browser; };
+  senormcp = callPackage ./senormcp.nix { };
   # These need more than a copied program, so they are the Nix packages with the newest version put in
   bun = pkgs.bun.overrideAttrs {
     inherit (newest.bun) version;
