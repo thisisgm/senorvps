@@ -52,17 +52,18 @@ let
     "SC2016"
     "SC2013"
   ];
-  sh =
-    name: text:
+  shWith =
+    name: extraInputs: text:
     pkgs.writeShellApplication {
       inherit name text;
-      runtimeInputs = path;
+      runtimeInputs = path ++ extraInputs;
       bashOptions = [
         "errexit"
         "pipefail"
       ];
       excludeShellChecks = style;
     };
+  sh = name: shWith name [ ];
   say = ''say(){ echo "$*"; echo "$(date -Is) $*" >> /persist/vps/history; }'';
 
   # vps-boot <system> [current|trial]: write the boot menu. Disk ids were saved at install time.
@@ -119,7 +120,7 @@ let
       [ "$(date +%s)" -ge "$end" ] && { echo "missing:$bad"; exit 1; }; sleep 3
     done'';
 
-  confirm = sh "vps-confirm" ''
+  confirm = shWith "vps-confirm" [ vpsBoot ] ''
     ${say}
     B=/persist/vps/boot; sys=$(readlink -f $B/trial)
     booted=$(readlink -f /run/booted-system)
@@ -196,7 +197,7 @@ let
     fi
     trap - EXIT'';
 
-  join = sh "vps-join" ''
+  join = shWith "vps-join" [ checkNotices ] ''
     ${say}
     usage() {
       echo "Usage: sudo vps-join [--auth-key-file <path>] [--login-server <url>] [--hostname <name>] [--no-serve]"
@@ -326,7 +327,7 @@ let
     ls /run/vps/disk
     say "old system removed: used $before before, $after now"'';
 
-  ackBackupKey = sh "vps-ack-backup-key" ''
+  ackBackupKey = shWith "vps-ack-backup-key" [ checkNotices ] ''
     ${say}
     key=/persist/vps/secrets/backup-key
     acked=/persist/vps/secrets/backup-key-acked
@@ -342,7 +343,7 @@ let
     vps-check-notices || true
     echo "backup key acknowledged; you can remove the pending notice."'';
 
-  status = sh "vps-status" ''
+  status = shWith "vps-status" [ checkNotices health ] ''
     if [ "$(id -u)" -eq 0 ]; then vps-check-notices || true; fi
     echo "SenorVPS status"
     echo "release: $(cat /etc/vps/release 2>/dev/null || echo unknown)"
@@ -447,7 +448,27 @@ let
       echo "  none"
     fi'';
 
-  update = sh "vps-update" ''
+  t3Idle = sh "vps-t3-idle" ''
+    db=/home/agent/.t3/userdata/statev2.sqlite
+    [ -f "$db" ] || exit 0
+    if ! has=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_runs';" 2>/dev/null); then
+      exit 1
+    fi
+    case $has in
+      1) ;;
+      0) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    if ! active=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE status IN ('preparing','starting','running','waiting');" 2>/dev/null); then
+      exit 1
+    fi
+    case $active in
+      ""|*[!0-9]*) exit 1 ;;
+      0) exit 0 ;;
+      *) exit 1 ;;
+    esac'';
+
+  update = shWith "vps-update" [ vpsBoot health t3Idle ] ''
     ${say}
     C=${lib.escapeShellArg settings.updates.channel}; W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
@@ -535,27 +556,7 @@ let
       systemctl stop vps-undo || true; "$old/bin/switch-to-configuration" test || true; echo -n > broken-before; echo "$key" >> skipped; say "version $v failed (''${why:-switch reported an error}): went back to $now"; exit 1
     fi'';
 
-  t3Idle = sh "vps-t3-idle" ''
-    db=/home/agent/.t3/userdata/statev2.sqlite
-    [ -f "$db" ] || exit 0
-    if ! has=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_runs';" 2>/dev/null); then
-      exit 1
-    fi
-    case $has in
-      1) ;;
-      0) exit 0 ;;
-      *) exit 1 ;;
-    esac
-    if ! active=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE status IN ('preparing','starting','running','waiting');" 2>/dev/null); then
-      exit 1
-    fi
-    case $active in
-      ""|*[!0-9]*) exit 1 ;;
-      0) exit 0 ;;
-      *) exit 1 ;;
-    esac'';
-
-  t3update = sh "vps-t3-update" ''
+  t3update = shWith "vps-t3-update" [ t3Idle ] ''
     ${say}
     as(){ runuser -u agent -- env -i HOME=/home/agent USER=agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/bash -lc "$1"; }
     v(){ curl -fsS -m 5 http://127.0.0.1:3773/.well-known/t3/environment | jq -r .serverVersion; }
@@ -571,7 +572,7 @@ let
     a=$(v); as "timeout 300 t3 update ''${1:-} --yes" || true; b=""; for _ in $(seq 60); do b=$(v 2>/dev/null) && [ -n "$b" ] && break; sleep 3; done
     if [ "$a" = "$b" ]; then echo "T3 already newest: $a"; else say "T3 $a to $b"; fi'';
 
-  t3Maintain = sh "vps-t3-maintain" ''
+  t3Maintain = shWith "vps-t3-maintain" [ t3Idle ] ''
     ${say}
     exec 9> /run/vps-t3-update.lock; flock -n 9 || { echo "T3 update or maintenance already running"; exit 0; }
     if ! vps-t3-idle; then say "maintenance deferred: T3 active"; exit 0; fi
@@ -854,7 +855,7 @@ let
       fi
     fi'';
 
-  nightly = sh "vps-nightly" ''
+  nightly = shWith "vps-nightly" [ checkNotices update t3update ] ''
     ok=0; vps-check-notices || true; vps-update || ok=$?
     [ ! -e /run/vps-rebooting ] || exit 0
     timeout 600 vps-t3-update || true
@@ -864,7 +865,7 @@ let
     timeout 300 runuser -u agent -- env -i XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/systemctl --user start agent-rust-update || true
     exit $ok'';
 
-  drain = sh "vps-drain" ''
+  drain = shWith "vps-drain" [ t3Idle update t3update ] ''
     W=/persist/vps/update
     [ -e "$W/t3-pending" ] || [ -e "$W/reboot-pending" ] || exit 0
     now=$(date +%s); idle=0
@@ -892,7 +893,7 @@ let
     until curl -fsS -m 5 -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; do sleep 5; done
     touch /persist/vps/t3-ready'';
 
-  trial = sh "vps-trial" ''
+  trial = shWith "vps-trial" [ health confirm ] ''
     ${say}
     kind=$(sed -n 's/.*vps.trial=\([a-z]*\).*/\1/p' /proc/cmdline); limit=$(sed -n 's/.*vps.deadline=\([0-9]*\).*/\1/p' /proc/cmdline); cd /persist/vps || exit
     if [ "$kind" = update ]; then
@@ -1015,6 +1016,7 @@ in
       "/home/*/.t3/worktrees/**/node_modules"
       "/home/*/.cache"
       "/home/*/.npm"
+      "/home/*/.bun/install/cache"
       "/home/*/.local/share/pnpm/store"
       "/home/*/.local/share/containers/storage/overlay*"
       "/home/*/.t3/userdata/logs"
