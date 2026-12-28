@@ -40,7 +40,12 @@ Median of three rounds in milliseconds, lower is better.
 | npm ci, warm cache | 1410 | 1435 | same |
 
 - Node differs: 24 here, 26 on t3OS. That may explain the CPU line.
-- A whole C project (Lua, `make -j4`): 4.3 s against 3.0 to 3.1 s. The compiler itself is slower, not only its start: Ubuntu builds GCC with
-  profile data, nixpkgs does not. A tuned GCC is planned for release 17.
+- A whole C project (Lua, `make -j4`) and one small file, two rounds on the same test server in milliseconds:
+  - Whole C project: usual Nix gcc 4223 and 3859 (median 4041), tuned Nix gcc (`pkgs.vps.gcc`) 3379 and 3472 (median 3426),
+    t3OS 3167 and 3106 (median 3137).
+  - One small file: usual 102 and 102 (median 102), tuned 97 and 96 (median 97), t3OS 73 and 71 (median 72).
+  - Tuning recovers about 10 to 20%, narrowing the gap. t3OS stays about 7 to 12% faster on the whole project and about 25 ms faster
+    per call on a small file. The tuned GCC is not yet wired into `os/agents.nix`.
+- The compiler itself is slower, not only its start: Ubuntu builds GCC with profile data, nixpkgs does not.
 - `gcc` starts through a script of Nix, about 8 ms per call. Bash loads its language tables, about 3 ms.
 - Before this test, a start of Bash took 10 ms here. Two causes were removed: a call of `id` in our Bash file, and OpenSSL in every small command.
