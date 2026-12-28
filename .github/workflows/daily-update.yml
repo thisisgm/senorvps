@@ -1,0 +1,113 @@
+name: Daily update
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+      - uses: NixOS/nix-installer-action@v1
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes auto-allocate-uids cgroups
+            auto-allocate-uids = true
+            use-cgroups = true
+            system-features = nixos-test uid-range benchmark big-parallel
+      - name: Enable systemd cgroup delegation for nix-daemon
+        run: |
+          sudo mkdir -p /etc/systemd/system/nix-daemon.service.d
+          printf '[Service]\nDelegate=yes\n' | sudo tee /etc/systemd/system/nix-daemon.service.d/cgroups.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart nix-daemon.service
+      - name: Update flake inputs
+        run: nix flake update
+      - name: Update pinned upstream tools
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash host/newest.sh --write os/pkgs/newest.json
+      - name: Check for updates
+        id: changes
+        run: |
+          if git diff --quiet flake.lock os/pkgs/newest.json; then
+            echo "No upstream updates"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run ShellCheck
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          find host tests apt-tables -name '*.sh' -exec shellcheck -S warning {} +
+          shellcheck -s bash -S warning os/agent/*.sh
+      - name: Check formatting
+        if: steps.changes.outputs.changed == 'true'
+        run: nix fmt -- --ci
+      - name: Run flake checks
+        if: steps.changes.outputs.changed == 'true'
+        run: nix flake check --print-build-logs
+      - name: Summarize updates
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          inputs=$(jq -rn --slurpfile old <(git show HEAD:flake.lock) --slurpfile new flake.lock '
+            ($old[0].nodes) as $o | ($new[0].nodes) as $n |
+            ($n | keys[]) as $k |
+            select(($o[$k].locked? // {}) != ($n[$k].locked? // {})) |
+            "- \($k): \((($o[$k].locked.rev? // "new")[0:12])) -> \((($n[$k].locked.rev? // "removed")[0:12]))"
+          ')
+          tools=$(jq -rn --slurpfile old <(git show HEAD:os/pkgs/newest.json) --slurpfile new os/pkgs/newest.json '
+            ($old[0]) as $o | ($new[0]) as $n |
+            ($n | keys[]) as $k |
+            ($o[$k].version // "new") as $ov |
+            ($n[$k].version // "removed") as $nv |
+            select($ov != $nv) |
+            "- \($k): \($ov) -> \($nv)"
+          ')
+          {
+            echo "Automated daily update of flake.lock and os/pkgs/newest.json."
+            echo
+            echo "Changed flake.lock inputs:"
+            printf '%s\n' "${inputs:-- none}"
+            echo
+            echo "Updated tool pins:"
+            printf '%s\n' "${tools:-- none}"
+          } > "$RUNNER_TEMP/pr-body.md"
+      - name: Commit and push rolling branch
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          git config user.name "GM"
+          git config user.email "gianmarcomorales@icloud.com"
+          git checkout -B chore/daily-update
+          git add flake.lock os/pkgs/newest.json
+          git commit -m "chore: update flake and upstream tools" -m "Keep flake inputs and pinned upstream tools current automatically."
+          git log -1 --format='%an <%ae> | %cn <%ce>'
+          git push --force origin HEAD:refs/heads/chore/daily-update
+      - name: Open or update pull request
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          branch=chore/daily-update
+          pr=$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --title "chore: update flake and upstream tools" --body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            gh pr create --base main --head "$branch" --title "chore: update flake and upstream tools" --body-file "$RUNNER_TEMP/pr-body.md"
+          fi

@@ -73,5 +73,23 @@
     "version": "1.5.0",
     "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64-baseline.zip",
     "sha256": "95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d"
+  },
+  "git": {
+    "version": "2.98.0",
+    "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.98.0.tar.xz",
+    "sha256": "e47d8a27b093a7f1c3bb7dd0b11af9a9f187b14b62349033f45e7e3c7ad15725"
+  },
+  "agent-browser": {
+    "version": "0.45.1",
+    "url": "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-musl-x64",
+    "sha256": "34c35e3092926ac095dc36a1772980463a1d10012d2a93699bc253869b013a55",
+    "npm_url": "https://registry.npmjs.org/agent-browser/-/agent-browser-0.45.1.tgz",
+    "npm_hash": "sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q=="
+  },
+  "blood": {
+    "version": "0.0.25",
+    "url": "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz",
+    "sha256": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
+    "src_hash": "sha256-2u4qny62ikTgKrgdQzO0ZXVj7nXwHL4GJCtEB6c1bFE="
   }
 }

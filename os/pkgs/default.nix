@@ -5,7 +5,12 @@ let
   newest = lib.importJSON ./newest.json;
   # An official program, copied as its maker built it
   programs = lib.mapAttrs (name: file: callPackage ./newest.nix { inherit name file; }) (
-    removeAttrs newest [ "bun" ]
+    removeAttrs newest [
+      "bun"
+      "git"
+      "agent-browser"
+      "blood"
+    ]
   );
   # The same glibc with its gconv cache built, only for the agent's shell and text tools.
   # The new store hash has the same name, and every old path inside the copy is moved to the new
@@ -237,21 +242,20 @@ programs
     podmanFront
     ccFront
     ;
-  blood = callPackage ./blood.nix { };
+  blood = callPackage ./blood.nix { file = newest.blood; };
   screens = callPackage ./screens.nix { };
-  agent-browser = callPackage ./agent-browser.nix { };
+  agent-browser = callPackage ./agent-browser.nix { file = newest.agent-browser; };
   # These need more than a copied program, so they are the Nix packages with the newest version put in
   bun = pkgs.bun.overrideAttrs {
     inherit (newest.bun) version;
     src = pkgs.fetchurl { inherit (newest.bun) url sha256; };
   };
   git = pkgs.git.overrideAttrs (
-    final: _: {
-      version = "2.98.0";
+    _: _: {
+      inherit (newest.git) version;
       doInstallCheck = false;
       src = pkgs.fetchurl {
-        url = "mirror://kernel/software/scm/git/git-${final.version}.tar.xz";
-        hash = "sha256-5H2KJ7CTp/HDu33QsRr5qfGHsUtiNJAz9F5+PHrRVyU=";
+        inherit (newest.git) url sha256;
       };
     }
   );

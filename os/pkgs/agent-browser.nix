@@ -4,17 +4,18 @@
   stdenvNoCC,
   fetchurl,
   versionCheckHook,
+  file,
 }:
-stdenvNoCC.mkDerivation (finalAttrs: {
+stdenvNoCC.mkDerivation {
   pname = "agent-browser";
-  version = "0.45.1";
+  inherit (file) version;
   src = fetchurl {
-    url = "https://registry.npmjs.org/agent-browser/-/agent-browser-${finalAttrs.version}.tgz";
-    hash = "sha512-Uqhols+f/lDzeUCIfbqlAFuDg2i0BoPRLruFN+hoXJVsGENUVfB77Cgs0MI5WgtqIw3Jp+dWFqsgsI+MyaM/6Q==";
+    url = file.npm_url;
+    hash = file.npm_hash;
   };
   program = fetchurl {
-    url = "https://github.com/vercel-labs/agent-browser/releases/download/v${finalAttrs.version}/agent-browser-linux-musl-x64";
-    hash = "sha256-NMNeMJKSasCV3DahdymARjodEAEtKpNpm8JThpsBOlU=";
+    url = file.url;
+    sha256 = file.sha256;
   };
   strictDeps = true;
   dontStrip = true;
@@ -35,4 +36,4 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     platforms = [ "x86_64-linux" ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
   };
-})
+}

@@ -11,6 +11,7 @@
   writableTmpDirAsHomeHook,
   lld,
   jq,
+  file,
   names ? {
     jq = "bjq";
     fd = "bfd";
@@ -20,13 +21,13 @@
   },
 }:
 let
-  version = "0.0.25";
+  version = file.version;
   compiler = stdenv.mkDerivation {
     pname = "blood-compiler";
     inherit version;
     src = fetchurl {
-      url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-x86_64.tar.gz";
-      hash = "sha256-DF6Qh37aKhdFANvgLzezWwxedxp+YJGbPrQstRf9foQ=";
+      url = file.url;
+      sha256 = file.sha256;
     };
     sourceRoot = ".";
     nativeBuildInputs = [ autoPatchelfHook ];
@@ -50,7 +51,7 @@ clangStdenv.mkDerivation {
     owner = "anomalyco";
     repo = "blood";
     tag = "v${version}";
-    hash = "sha256-2u4qny62ikTgKrgdQzO0ZXVj7nXwHL4GJCtEB6c1bFE=";
+    hash = file.src_hash;
   };
   nativeBuildInputs = [
     compiler
