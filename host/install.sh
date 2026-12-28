@@ -537,6 +537,7 @@ try:
         config = tomllib.load(config_file) if tomllib else fallback_load(config_file.read().decode("utf-8"))
     name = config["name"]
     keys = config["admin"]["ssh_keys"]
+    channel = config.get("updates", {}).get("channel", "")
     backup = config.get("backup", {}).get("to", "")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?", name):
         raise ValueError("name is missing or invalid")
@@ -544,8 +545,12 @@ try:
         raise ValueError("timezone is invalid")
     if not isinstance(keys, list) or not keys or not all(valid_ssh_key(key) for key in keys):
         raise ValueError("admin.ssh_keys contains a missing or invalid SSH public key")
-    if not isinstance(backup, str):
+    if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"]+", channel):
+        raise ValueError("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
+    if not isinstance(backup, str) or "\n" in backup or "\r" in backup:
         raise ValueError("backup.to is invalid")
+    if re.search(r".*://[^/@]*:[^/@]*@|^sftp:[^/@]*:[^/@]*@|[?]", backup):
+        raise ValueError("backup.to must be free of passwords and query strings. Put credentials in /persist/vps/secrets/backup.env.")
 except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
     sys.exit("server.toml: " + str(exc))
 

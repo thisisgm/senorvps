@@ -1,9 +1,41 @@
 #!/bin/bash
-T=$1; good=$(shasum -a 256 $T/pub/system.tar.zst | cut -d' ' -f1)   # $1: test folder with .marker, pub/system.tar.zst and cut/
-{ echo 'set -euo pipefail; step(){ echo "$*"; }; sha256sum(){ shasum -a 256; }'; sed -n '/^if \[ -e \/nix\/unpacked/,/rm -rf \/senorvps.part; fi$/p' host/install.sh; } > $T/block.tpl
-head -c 60 $T/pub/system.tar.zst > $T/cut/system.tar.zst
-t(){ [ -f $T/.marker ] && rm -rf "$T/r"; mkdir $T/r
- sed -e "s#mv /senorvps.part/nix /nix;#mv $T/r/part/nix $T/r/nix;#" -e "s#/senorvps.part#$T/r/part#g" -e "s#-e /nix/unpacked#-e $T/r/nix/unpacked#" -e "s#@SYSTEM_SHA256@#$1#" -e "s#\$pub#file://$T/$2#" -e 's/seq 600/seq 5/' $T/block.tpl > $T/b.sh
- bash $T/b.sh > $T/out 2>&1; r=$?; echo "$3: exit $r | $(tail -1 $T/out | cut -c1-80) | left: $(ls $T/r | tr '\n' ' ')"; }
-head -3 host/install.sh | grep -n 'set -'
-t $good pub good; t 0000 pub wrong-sum; t "" pub empty-sum; t "$(shasum -a 256 $T/cut/system.tar.zst | cut -d' ' -f1)" cut cut-off; t $good none missing
+# Test the packed installer's download function against a test pack.
+set -euo pipefail
+
+pack=$(realpath "${1:?usage: download.sh <folder containing pub/system.tar.zst>}")
+archive=$pack/pub/system.tar.zst
+hash=$(sha256sum "$archive" | cut -d' ' -f1)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir "$scratch/cut"
+head -c 60 "$archive" > "$scratch/cut/system.tar.zst"
+
+{
+  printf '%s\n' 'set -euo pipefail' 'step() { echo "$*"; }' 'die() { echo "$*" >&2; exit 1; }'
+  sed -n '/^download_system() {$/,/^}$/p' host/install.sh
+  printf '%s\n' 'pub=$1' 'download_system'
+} > "$scratch/download.tpl"
+
+check() {
+  local expected=$1 sum=$2 source=$3 label=$4 status=0
+  rm -rf -- "$scratch/nix"
+  sed -e "s|/senorvps.part|$scratch/part|g" \
+    -e "s|-e /nix/unpacked|-e $scratch/nix/unpacked|" \
+    -e "s|/part/nix /nix;|/part/nix $scratch/nix;|" \
+    -e "s|@SYSTEM_SHA256@|$sum|" "$scratch/download.tpl" > "$scratch/download.sh"
+  bash "$scratch/download.sh" "file://$source" > "$scratch/out" 2>&1 || status=$?
+  if [ "$status" -ne "$expected" ] || [ -e "$scratch/part" ] ||
+    { [ "$expected" -eq 0 ] && [ ! -f "$scratch/nix/unpacked" ]; } ||
+    { [ "$expected" -ne 0 ] && [ -e "$scratch/nix" ]; }; then
+    echo "FAIL: $label (exit $status, expected $expected)" >&2
+    cat "$scratch/out" >&2
+    exit 1
+  fi
+  echo "PASS: $label"
+}
+
+check 0 "$hash" "$pack/pub" 'valid archive'
+check 1 0000 "$pack/pub" 'wrong checksum'
+check 1 '' "$pack/pub" 'empty checksum'
+check 1 "$(sha256sum "$scratch/cut/system.tar.zst" | cut -d' ' -f1)" "$scratch/cut" 'truncated archive'
+check 1 "$hash" "$scratch/missing" 'missing archive'

@@ -28,16 +28,33 @@ flock -n 9 || {
   echo "another publish is running" >&2
   exit 1
 }
-if [ -e pub/channel/latest ]; then
-  cur=$(tr -d '[:space:]' < pub/channel/latest)
+highest=0
+remember_version() {
+  cur=$1
+  case "$cur" in
+    ''|0*|*[!0-9]*) echo "invalid channel version in $2" >&2; exit 1 ;;
+  esac
   if ! [ "$cur" -gt 0 ] 2>/dev/null; then
-    echo "invalid channel latest version" >&2
+    echo "invalid channel version in $2" >&2
     exit 1
   fi
-  if [ "$v" -lt "$cur" ]; then
-    echo "refusing to move channel backward from $cur to $v" >&2
-    exit 1
-  fi
+  if [ "$cur" -gt "$highest" ]; then highest=$cur; fi
+}
+if [ -e pub/channel/latest ]; then
+  remember_version "$(tr -d '[:space:]' < pub/channel/latest)" pub/channel/latest
+fi
+if [ -e pub/channel/release.json ]; then
+  cur=$(jq -er '.version' pub/channel/release.json) || { echo "cannot read legacy release version" >&2; exit 1; }
+  remember_version "$cur" pub/channel/release.json
+fi
+for manifest in pub/channel/releases/*.json; do
+  [ -f "$manifest" ] || continue
+  name=${manifest##*/}
+  remember_version "${name%.json}" "$manifest"
+done
+if [ "$v" -lt "$highest" ]; then
+  echo "refusing to move channel backward from $highest to $v" >&2
+  exit 1
 fi
 cleanup() {
   rm -f -- \

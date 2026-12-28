@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      bootstrap_channel:
+        description: Allow first publish when both channel pointers return HTTP 404
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,6 +48,7 @@ jobs:
     env:
       STATE_DIR: ${{ github.workspace }}/release-staging
       SRC_DIR: ${{ github.workspace }}/release-staging/src
+      CHANNEL_URL: ${{ vars.CHANNEL_URL }}
     steps:
       - name: Check required secrets
         env:
@@ -57,6 +63,7 @@ jobs:
           CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
         run: |
           [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required repository variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
+          [ -n "$CHANNEL_URL" ] || { echo "Missing required repository variable: CHANNEL_URL" >&2; exit 1; }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install ShellCheck and minisign
         run: |
@@ -119,7 +126,34 @@ jobs:
       - name: Publish verified manifest to channel
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-        run: STATE_DIR="$STATE_DIR" sh host/publish.sh "$RELEASE_VERSION"
+          BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel }}
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid release version" >&2; exit 1; }
+          if [ -n "$CHANNEL_URL" ]; then
+            channel="$STATE_DIR/pub/channel"
+            mkdir -p "$channel/releases"
+            trap 'rm -f -- "$channel/.fetch"' EXIT
+            fetch_channel_file() {
+              local path=$1 status
+              if ! status=$(curl -sSL --max-time 30 -o "$channel/.fetch" -w '%{http_code}' -- "${CHANNEL_URL%/}/$path"); then
+                echo "Could not fetch channel $path" >&2
+                exit 1
+              fi
+              case $status in
+                200) mv -f -- "$channel/.fetch" "$channel/$path" || exit 1 ;;
+                404) return 1 ;;
+                *) echo "Could not fetch channel $path (HTTP $status)" >&2; exit 1 ;;
+              esac
+            }
+            if ! fetch_channel_file latest && ! fetch_channel_file release.json && [ "$BOOTSTRAP_CHANNEL" != true ]; then
+              echo "Channel pointers are missing. Enable bootstrap_channel for the first publish." >&2
+              exit 1
+            fi
+            # Load the immutable pair so the publisher can enforce byte-for-byte consistency.
+            fetch_channel_file "releases/$RELEASE_VERSION.json" || true
+            fetch_channel_file "releases/$RELEASE_VERSION.json.minisig" || true
+          fi
+          sh host/publish.sh "$RELEASE_VERSION"
       - name: Upload release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

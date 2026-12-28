@@ -48,10 +48,10 @@ Environment:
 EOF
 }
 
-backup_password_re='.*://[^/@]*:[^/@]*@.*'
+backup_credentials_re='.*://[^/@]*:[^/@]*@|^sftp:[^/@]*:[^/@]*@|[?]'
 name_re='^[a-zA-Z0-9]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?$'
 timezone_re='^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$'
-channel_re='^$|^(https?|file)://[^[:space:]'"'"'"]+$'
+channel_re='^$|^(https?|file)://[^[:space:]@?'"'"'"]+$'
 t3_re='^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$'
 key_re='(^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
 clean_key_re='^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
@@ -138,7 +138,7 @@ validate_backup_to() {
   local s=$1
   [ -z "$s" ] && return 0
   [[ $s != *$'\n'* && $s != *$'\r'* && $s != *' '* && $s != *$'\t'* ]] || return 1
-  [[ ! $s =~ $backup_password_re ]]
+  [[ ! $s =~ $backup_credentials_re ]]
 }
 
 validate_ssh_key() {
@@ -601,8 +601,8 @@ if not isinstance(t3, str) or not re.fullmatch(r"|[0-9]+\.[0-9]+\.[0-9]+([.-][a-
 updates = data.get("updates", {})
 channel = updates.get("channel", "")
 ukeys = updates.get("keys", [])
-if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s'\"]+", channel):
-    bad("updates.channel is invalid")
+if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"]+", channel):
+    bad("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
 if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
     bad("updates.keys is invalid")
 if channel and not ukeys:
@@ -613,8 +613,8 @@ backup = data.get("backup", {})
 dest = backup.get("to", "")
 if not isinstance(dest, str) or "\n" in dest or "\r" in dest:
     bad("backup.to is invalid")
-if re.match(r".*://[^/@]*:[^/@]*@.*", dest):
-    bad("backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=...")
+if re.search(r".*://[^/@]*:[^/@]*@|^sftp:[^/@]*:[^/@]*@|[?]", dest):
+    bad("backup.to must be free of passwords and query strings. Put credentials in /persist/vps/secrets/backup.env.")
 
 def valid_peer(peer):
     match = re.fullmatch(r"(\[[0-9A-Fa-f:]+\]|[^:]+)(?::([1-9][0-9]{0,4}))?", peer)
@@ -1412,14 +1412,14 @@ setup_wizard() {
       channel=$reply
       break
     fi
-    echo "Invalid URL. Use http://, https://, or file://." >&2
+    echo "Use http://, https://, or file:// without user info or a query string." >&2
   done
   prompt_channel_keys true
   while :; do
     prompt_line "Backup target [${backup_to:-off}] (clear to turn off): " "$backup_to"
     if [ "$reply" = clear ]; then reply=; fi
-    if [[ $reply =~ $backup_password_re ]]; then
-      echo "Put the backup password in /persist/vps/secrets/backup.env, then enter the repository without the password." >&2
+    if [[ $reply =~ $backup_credentials_re ]]; then
+      echo "Enter the repository without a password or query string. Put credentials in /persist/vps/secrets/backup.env." >&2
       continue
     fi
     if validate_backup_to "$reply"; then
@@ -1782,14 +1782,14 @@ main() {
     validate_name "$name" || die "invalid server name: $name"
     validate_timezone "$timezone" || die "invalid timezone: $timezone"
     if [ -n "$channel" ]; then
-      validate_channel "$channel" || die "invalid update channel URL: $channel"
+      validate_channel "$channel" || die "invalid update channel URL. Use http://, https://, or file:// without user info or a query string."
       [ -n "$channel_key" ] || die "updates.channel requires at least one public key in updates.keys"
       valid_token "$channel_key" || die "invalid channel public key"
     else
       if [ -n "$channel_key" ] || [ -n "$release_key" ]; then die "--channel-key and --release-key require --channel"; fi
     fi
-    if [[ $backup_to =~ $backup_password_re ]]; then
-      die "backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=..."
+    if [[ $backup_to =~ $backup_credentials_re ]]; then
+      die "backup.to must be free of passwords and query strings. Put credentials in /persist/vps/secrets/backup.env."
     fi
     validate_backup_to "$backup_to" || die "invalid backup target: $backup_to"
     [[ $t3_first =~ $t3_re ]] || die "invalid T3 Code version: $t3_first"
