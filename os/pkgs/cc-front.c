@@ -41,26 +41,37 @@
 
 extern char **environ;
 
-static int env_present(const char *name) { return getenv(name) != NULL; }
+static int env_allowed(const char *entry) {
+  static const char rpath[] = "NIX_DONT_SET_RPATH";
+  if (strncmp(entry, rpath, sizeof rpath - 1) == 0) return 1;
+  static const char ldflags[] = "NIX_LDFLAGS=";
+  if (strncmp(entry, ldflags, sizeof ldflags - 1) == 0)
+    return strcmp(entry + sizeof ldflags - 1, EXPECTED_LDFLAGS) == 0;
+  static const char target_ldflags[] = "NIX_LDFLAGS_x86_64_unknown_linux_gnu=";
+  if (strncmp(entry, target_ldflags, sizeof target_ldflags - 1) == 0)
+    return strcmp(entry + sizeof target_ldflags - 1, EXPECTED_LDFLAGS) == 0;
+  return 0;
+}
 
 static int wrapper_env_polluted(void) {
-  static const char *const names[] = {
-    "NIX_CFLAGS_COMPILE",
-    "NIX_CFLAGS_COMPILE_FOR_TARGET",
-    "NIX_HARDENING_ENABLE",
-    "NIX_ENFORCE_PURITY",
+  static const char *const prefixes[] = {
+    "NIX_CFLAGS_",
+    "NIX_LDFLAGS_",
+    "NIX_DYNAMIC_LINKER",
+    "NIX_HARDENING_",
+    "NIX_ENFORCE_",
     "NIX_DEBUG",
-    "NIX_LDFLAGS_FOR_TARGET",
-    "NIX_LDFLAGS_BEFORE",
-    "NIX_LDFLAGS_AFTER",
+    "NIX_CC_WRAPPER_",
   };
-  for (unsigned i = 0; i < sizeof names / sizeof *names; i++)
-    if (env_present(names[i])) return 1;
+  for (char **e = environ; e && *e; e++) {
+    for (unsigned k = 0; k < sizeof prefixes / sizeof *prefixes; k++)
+      if (strncmp(*e, prefixes[k], strlen(prefixes[k])) == 0) {
+        if (!env_allowed(*e)) return 1;
+        break;
+      }
+  }
   const char *ldflags = getenv("NIX_LDFLAGS");
   if (ldflags && strcmp(ldflags, EXPECTED_LDFLAGS) != 0) return 1;
-  static const char prefix[] = "NIX_CC_WRAPPER_TARGET_HOST_";
-  for (char **e = environ; e && *e; e++)
-    if (strncmp(*e, prefix, sizeof prefix - 1) == 0) return 1;
   return 0;
 }
 
@@ -78,19 +89,61 @@ static int dangerous_args(int argc, char **argv) {
   return 0;
 }
 
+static int header_lang(const char *lang) {
+  size_t n = strlen(lang);
+  return n > 7 && strcmp(lang + n - 7, "-header") == 0;
+}
+
+static int value_option(const char *a) {
+  static const char *const names[] = {
+    "-Xlinker",    "-Xassembler", "-Xpreprocessor", "-o",       "-MF",
+    "-MT",         "-MQ",         "-I",             "-isystem", "-iquote",
+    "-idirafter",  "-include",    "-imacros",       "-D",       "-U",
+    "-L",          "-u",          "-T",
+  };
+  for (unsigned k = 0; k < sizeof names / sizeof *names; k++)
+    if (strcmp(a, names[k]) == 0) return 1;
+  return 0;
+}
+
 static int compile_only(int argc, char **argv) {
   static const char *const flags[] = {
     "-c", "-S", "-E", "-M", "-MM", "--version", "-dumpmachine", "-dumpversion",
   };
+  int input = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
+    if (strcmp(a, "-x") == 0) {
+      if (i + 1 < argc && header_lang(argv[i + 1])) return 1;
+      if (i + 1 < argc) i++;
+      continue;
+    }
+    if (strncmp(a, "-x", 2) == 0 && a[2] != '\0') {
+      if (header_lang(a + 2)) return 1;
+      continue;
+    }
+    if (value_option(a)) {
+      if (i + 1 < argc) i++;
+      continue;
+    }
     for (unsigned k = 0; k < sizeof flags / sizeof *flags; k++)
       if (strcmp(a, flags[k]) == 0) return 1;
     if (strcmp(a, "-v") == 0 && argc == 2) return 1;
     if (strncmp(a, "-print-", 7) == 0 || strncmp(a, "--print-", 8) == 0) return 1;
     if (strncmp(a, "-dump", 5) == 0) return 1;
+    if (strncmp(a, "-l", 2) == 0) {
+      input = 1;
+      if (a[2] == '\0' && i + 1 < argc) i++;
+      continue;
+    }
+    if (strncmp(a, "-Wl,", 4) == 0) {
+      input = 1;
+      continue;
+    }
+    if (a[0] == '-' && a[1] != '\0') continue;
+    input = 1;
   }
-  return 0;
+  return !input;
 }
 
 static const char *base_name(const char *path) {
@@ -116,7 +169,7 @@ static int exec_wrapper(const char *name, int is_ld, char **argv) {
 
 static int fast_compiler(const char *name, int is_ld, const char *raw, int argc, char **argv) {
   int link = !compile_only(argc, argv);
-  size_t extra = 4 + (link ? 3 : 0);
+  size_t extra = 5 + (link ? 3 : 0);
   char **out = malloc(((size_t)argc + extra + 1) * sizeof *out);
   if (!out) return exec_wrapper(name, is_ld, argv);
   size_t j = 0;
@@ -124,6 +177,7 @@ static int fast_compiler(const char *name, int is_ld, const char *raw, int argc,
   for (int i = 1; i < argc; i++) out[j++] = argv[i];
   out[j++] = "-B" RAW_BINUTILS_BIN;
   out[j++] = "-B" GLIBC_LIB;
+  out[j++] = "-B" GCC_LIB;
   out[j++] = "-idirafter";
   out[j++] = GLIBC_INCLUDE;
   if (link) {

@@ -21,10 +21,13 @@ let
     runtimeInputs = [
       pkgs.coreutils
       pkgs.e2fsprogs
+      pkgs.gnugrep
       pkgs.util-linux
     ];
     text = ''
       umask 077
+      grep -Fq /persist/swapfile /proc/swaps && exit 0
+      trap 'rm -f /persist/swapfile.new' EXIT
       mem_kb=0
       while read -r key value _; do
         if [ "$key" = "MemTotal:" ]; then mem_kb=$value; break; fi
@@ -222,11 +225,16 @@ in
   systemd.services.vps-swap = lib.mkIf (!config.boot.isContainer) {
     description = "Size and initialise the persistent swapfile";
     wantedBy = [ "swap.target" ];
+    conflicts = [ "shutdown.target" ];
     before = [
       "persist-swapfile.swap"
       "swap.target"
+      "shutdown.target"
     ];
+    restartIfChanged = false;
+    stopIfChanged = false;
     unitConfig = {
+      DefaultDependencies = false;
       ConditionPathIsMountPoint = "/persist";
       RequiresMountsFor = "/persist";
     };
@@ -241,7 +249,7 @@ in
     description = "Enable 64 kB multi-size THP on hosts with at least 8 GiB RAM";
     wantedBy = [ "multi-user.target" ];
     unitConfig = {
-      ConditionMemory = ">=8G";
+      ConditionMemory = ">=7G";
       ConditionPathExists = "/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled";
     };
     serviceConfig = {

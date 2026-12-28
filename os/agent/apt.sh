@@ -78,7 +78,8 @@ make_dirs() { # <file list or empty> <relative directory>
 }
 
 unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
-  local t pkg=${3:-} auto=0 d rel src dst list="" dest copy
+  local t pkg=${3:-} auto=0 d rel src dst list="" dest copy canon parent
+  local -A seen_dest=()
   t=$(mktemp -d) || return 1
   if ! dpkg-deb -x "$1" "$t"; then chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
   [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
@@ -98,6 +99,10 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
     if [ -L "$src" ] || [ ! -d "$src" ]; then
       case "$rel" in */*) make_dirs "$list" "${rel%/*}" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; } ;; esac
       dst=/$rel
+      parent=$(realpath -- "${dst%/*}" 2>/dev/null) || parent=${dst%/*}
+      canon=${parent%/}/${dst##*/}
+      if [ -n "${seen_dest[$canon]:-}" ]; then continue; fi
+      seen_dest["$canon"]=1
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         [ "$auto" = 0 ] || continue
         if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
@@ -116,7 +121,7 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
         rm -f -- "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
       fi
     done < "$copy"
-    if ! tar -C "$t" -cf - --no-recursion --null -T "$copy" | tar -C / -xf -; then
+    if ! tar -C "$t" -cf - --no-recursion --null -T "$copy" | tar -C / -xpf -; then
       [ -z "$list" ] || rm -f -- "$list"
       chmod -R u+w "$t" 2>/dev/null || true
       rm -rf -- "${t:?}"

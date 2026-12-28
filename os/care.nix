@@ -285,28 +285,31 @@ let
       printf '%s\n' "$(( 100 - used ))"
     }
 
-    watermark_needed() {
-      local free total
-      free=$(disk_free_pct)
-      total=$(cache_bytes)
-      [ "$free" -lt 15 ] || [ "$total" -gt "$cap_bytes" ]
+    tree_bytes() {
+      local total
+      total=$(runuser -u agent -- find "$1" -type f -printf '%s\n' 2>/dev/null | awk '{ total += $1 } END { printf "%d\n", total }') || true
+      case $total in ""|*[!0-9]*) total=0 ;; esac
+      printf '%s\n' "$total"
     }
 
     reclaim() {
-      local item=$1 size
-      [ -e "$item" ] || return 0
-      size=$(runuser -u agent -- du -sb -- "$item" 2>/dev/null | awk '{print $1}') || true
-      case $size in ""|*[!0-9]*) size=0 ;; esac
-      if runuser -u agent -- rm -rf -- "$item" 2>/dev/null; then
-        reclaimed=$(( reclaimed + size ))
-      fi
+      local item=$1
+      [ -e "$item" ] || [ -L "$item" ] || return 1
+      runuser -u agent -- rm -rf -- "$item" 2>/dev/null
     }
 
     collect_old_entries() {
-      local d
+      local d entry rest mtime size p
       for d in "$@"; do
         [ -d "$d" ] || continue
-        runuser -u agent -- find "$d" -mindepth 1 -maxdepth 1 -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+        while IFS= read -r -d "" entry; do
+          mtime=''${entry%% *}
+          rest=''${entry#* }
+          size=''${rest%% *}
+          p=''${rest#* }
+          if [ -d "$p" ] && [ ! -L "$p" ]; then size=$(tree_bytes "$p"); fi
+          printf '%s %s %s\0' "$mtime" "$size" "$p"
+        done < <(runuser -u agent -- find "$d" -mindepth 1 -maxdepth 1 -mtime +0 -printf '%T@ %s %p\0' 2>/dev/null || true)
       done
     }
 
@@ -314,7 +317,7 @@ let
       local d
       for d in "$@"; do
         [ -d "$d" ] || continue
-        runuser -u agent -- find "$d" -mindepth 1 -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+        runuser -u agent -- find "$d" -mindepth 1 -type f -mtime +0 -printf '%T@ %s %p\0' 2>/dev/null || true
       done
     }
 
@@ -345,7 +348,7 @@ let
         /home/agent/.claude/file-history \
         /home/agent/.t3/userdata/attachments; do
         [ -d "$d" ] || continue
-        runuser -u agent -- find "$d" -mindepth 1 -type f -mtime +0 -printf '%T@ %p\0' 2>/dev/null || true
+        runuser -u agent -- find "$d" -mindepth 1 -type f -mtime +0 -printf '%T@ %s %p\0' 2>/dev/null || true
       done
     }
 
@@ -393,23 +396,38 @@ let
     prune_entries /home/agent/.t3/userdata/attachments "$days"
 
     # Hard disk-pressure watermark: trim oldest disposable items, never anything changed in 24 hours
-    if watermark_needed; then
-      start_free=$(disk_free_pct)
-      start_total=$(cache_bytes)
+    start_free=$(disk_free_pct)
+    provider_bytes=$(cache_bytes)
+    if [ "$start_free" -lt 15 ] || [ "$provider_bytes" -gt "$cap_bytes" ]; then
+      start_provider=$provider_bytes
       reclaimed=0
       while IFS= read -r -d "" entry; do
-        if ! watermark_needed; then break; fi
-        item=''${entry#* }
+        if [ "$(disk_free_pct)" -ge 15 ] && [ "$provider_bytes" -le "$cap_bytes" ]; then break; fi
+        rest=''${entry#* }
+        size=''${rest%% *}
+        item=''${rest#* }
+        case $size in ""|*[!0-9]*) size=0 ;; esac
         if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
-        reclaim "$item"
+        if reclaim "$item"; then
+          reclaimed=$(( reclaimed + size ))
+          provider_bytes=$(( provider_bytes - size ))
+          if [ "$provider_bytes" -lt 0 ]; then provider_bytes=0; fi
+        fi
       done < <(phase1_paths | sort -z -n)
       while IFS= read -r -d "" entry; do
-        if ! watermark_needed; then break; fi
-        item=''${entry#* }
+        [ "$provider_bytes" -gt "$cap_bytes" ] || break
+        rest=''${entry#* }
+        size=''${rest%% *}
+        item=''${rest#* }
+        case $size in ""|*[!0-9]*) size=0 ;; esac
         if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
-        reclaim "$item"
+        if reclaim "$item"; then
+          reclaimed=$(( reclaimed + size ))
+          provider_bytes=$(( provider_bytes - size ))
+          if [ "$provider_bytes" -lt 0 ]; then provider_bytes=0; fi
+        fi
       done < <(phase2_paths | sort -z -n)
-      say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $(disk_free_pct)%, provider cache $start_total to $(cache_bytes) bytes)"
+      say "provider disk guard triggered: reclaimed $reclaimed bytes (free $start_free% to $(disk_free_pct)%, provider cache $start_provider to $provider_bytes bytes)"
     fi
 
     db=/home/agent/.t3/userdata/statev2.sqlite

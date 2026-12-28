@@ -20,6 +20,13 @@ int main(int argc, char **argv) {
     size_t cap = strlen(home) + sizeof("/.local/share/node-shims/") + strlen(SHIM_NAME) + 1;
     char *path = malloc(cap);
     if (path) {
+      if (strcmp(SHIM_NAME, "python") == 0 || strcmp(SHIM_NAME, "python3") == 0) {
+        snprintf(path, cap, "%s/.local/share/python/bin/%s", home, SHIM_NAME);
+        if (access(path, X_OK) == 0) {
+          argv[0] = path;
+          execv(path, argv);
+        }
+      }
       snprintf(path, cap, "%s/.local/share/node-shims/%s", home, SHIM_NAME);
       if (access(path, X_OK) == 0) {
         argv[0] = path;

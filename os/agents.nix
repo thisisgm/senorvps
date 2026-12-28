@@ -97,7 +97,7 @@ let
   podmanFront = lib.hiPrio (pkgs.vps.podmanFront config.virtualisation.podman.package);
   # Where the installers of these tools put commands. An installer adds its folder to .bashrc, which agents' shells never read.
   installed = "$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/go/bin:$HOME/.local/share/pnpm/bin:$HOME/.deno/bin:$HOME/.opencode/bin";
-  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/share/node-shims:$HOME/.local/bin:$HOME/.local/share/python/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
+  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/share/node-shims:$HOME/.local/share/python/bin:$HOME/.local/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
   # The official Rust, which follows a project's rust-toolchain.toml. It is large, so it comes when a command first needs it.
   rustShim =
     name:
@@ -191,7 +191,7 @@ let
       [ -x "$py/bin/python3" ] || uv venv --quiet --seed -p 3.13 "$py"
       # Python packages of apt that are not on PyPI
       for d in "$py"/lib/python3.*/site-packages; do echo "$HOME/.local/state/root/usr/lib/python3/dist-packages" > "$d/apt.pth"; done
-      for x in python python3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
+      for x in python python3; do w "$HOME/.local/bin" "$x" "exec $py/bin/$x \"\$@\""; done
       for x in pip pip3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
       # Older versions enabled the socket through a link to one fixed Podman version
       l=$HOME/.config/systemd/user
@@ -374,10 +374,10 @@ in
     ''
     + lib.concatStrings (lib.mapAttrsToList (k: v: "${k}=${v}\n") config.vps.agent.env);
     vps.agent.shell = ''
-      case ":$PATH:" in *":$HOME/.local/share/node-shims:$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/bin:$PATH";; esac
+      case ":$PATH:" in *":$HOME/.local/share/node-shims:$HOME/.local/share/python/bin:$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/share/python/bin:$HOME/.local/bin:$PATH";; esac
       if [ "$UID" = 1000 ]; then
         # Over SSH the agent sees the server's /usr, so its own folder is named here
-        [ -w /usr/bin ] || case ":$PATH:" in *":$HOME/.local/state/root/usr/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/bin:/run/wrappers/bin:$HOME/.local/state/root/usr/bin:$PATH";; esac
+        [ -w /usr/bin ] || case ":$PATH:" in *":$HOME/.local/state/root/usr/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/share/python/bin:$HOME/.local/bin:/run/wrappers/bin:$HOME/.local/state/root/usr/bin:$PATH";; esac
         # Cron, and programs that start a shell with an empty environment
         case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="${agentPath}:$PATH";; esac
         command_not_found_handle() { vps-first-use "$@"; }
