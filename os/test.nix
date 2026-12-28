@@ -19,7 +19,6 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import json
     import shlex
     import time
 
