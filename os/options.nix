@@ -12,6 +12,9 @@ let
       inherit type default;
       internal = true;
     };
+  peerLabel = "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+  peerHost = "${peerLabel}(\\.${peerLabel})*\\.?|[[][0-9a-fA-F:]+[]]";
+  peerPort = "[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]";
 in
 {
   options.vps = {
@@ -54,12 +57,12 @@ in
         "Maximum gigabytes of disposable provider caches, logs, and old transcripts before oldest items are trimmed.";
     fleet.slot =
       optional (types.ints.between 0 6) 0
-        "Stagger slot (1 to 6) to offset default backup, update, and compaction times by (slot - 1) hours across a fleet; 0 keeps defaults.";
-    fleet.peers =
-      optional (types.listOf (types.strMatching "[a-zA-Z0-9._-]+(:[0-9]{1,5})?")) [ ]
-        "Tailscale hostnames or IPs of sibling SenorVPS servers for fleet_status health checks.";
+        "Stagger slot (1 to 6) to offset default backup, update, compaction, Nix garbage collection, and Nix optimisation times by (slot - 1) hours; 0 keeps defaults.";
+    fleet.peers = optional (types.listOf (
+      types.strMatching "(${peerHost})(:(${peerPort}))?"
+    )) [ ] "Tailscale hostnames or IPs of sibling SenorVPS servers for fleet_status health checks.";
     fleet.health_port =
-      optional types.port 9108
+      optional (types.ints.between 1024 65535) 9108
         "Tailnet-only port for the read-only fleet health JSON endpoint.";
 
     release = {

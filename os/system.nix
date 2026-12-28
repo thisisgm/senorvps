@@ -8,6 +8,8 @@
 let
   settings = config.vps;
   inherit (config.vps) release;
+  slotOffset = if settings.fleet.slot > 1 then settings.fleet.slot - 1 else 0;
+  pad2 = n: if n < 10 then "0${toString n}" else toString n;
   consoleParams =
     if pkgs.stdenv.hostPlatform.isAarch64 then
       [
@@ -126,13 +128,13 @@ in
     # The running and the previous system have their own entry in gcroots, so they always stay
     gc = {
       automatic = true;
-      dates = "05:15";
+      dates = "${pad2 (5 + slotOffset)}:15";
       options = "--delete-older-than 7d";
       persistent = false;
     };
     optimise = {
       automatic = true;
-      dates = "05:45";
+      dates = "${pad2 (5 + slotOffset)}:45";
       persistent = false;
     };
   };

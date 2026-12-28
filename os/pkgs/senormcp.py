@@ -3,21 +3,28 @@
 
 import argparse
 import datetime
+import errno
+import functools
 import hashlib
+import http.client
 import http.server
+import io
 import ipaddress
 import json
 import math
 import os
+import queue
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
 import sys
+import threading
+import time
 import urllib.parse
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 
 try:
     import yaml
@@ -255,6 +262,8 @@ def _server_capabilities():
 def _normalize_yaml_value(value, seen=None):
     if seen is None:
         seen = set()
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite YAML value")
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (dict, list, tuple)):
@@ -664,7 +673,7 @@ def load_fleet_config(path=None):
     try:
         with open(cfg_path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return config
     if not isinstance(data, dict):
         return config
@@ -675,7 +684,7 @@ def load_fleet_config(path=None):
     if isinstance(slot, int) and not isinstance(slot, bool):
         config["slot"] = max(0, min(6, slot))
     port = data.get("health_port")
-    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+    if type(port) is int and 1024 <= port <= 65535:
         config["health_port"] = port
     peers = data.get("peers")
     if isinstance(peers, list):
@@ -738,24 +747,26 @@ def _active_runs():
     db_path = os.environ.get("SENORVPS_T3_DB")
     if not db_path:
         db_path = os.path.expanduser("~/.t3/userdata/statev2.sqlite")
-    if not db_path or not os.path.isfile(db_path):
+    try:
+        os.stat(db_path)
+    except FileNotFoundError:
         return 0
+    except OSError:
+        return None
     encoded = urllib.parse.quote(os.path.abspath(db_path), safe="/")
     uri = "file:" + encoded + "?mode=ro"
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=0.5)
         try:
             row = connection.execute(
-                "SELECT COUNT(*) FROM orchestration_thread_sessions "
-                "WHERE status IN ('starting','running','waiting')"
+                "SELECT COUNT(*) FROM orchestration_v2_projection_runs "
+                "WHERE status IN ('preparing','starting','running','waiting')"
             ).fetchone()
         finally:
             connection.close()
-    except (sqlite3.Error, OSError):
-        return 0
-    if not row or not isinstance(row[0], int):
-        return 0
-    return max(0, row[0])
+    except sqlite3.Error:
+        return None
+    return row[0]
 
 
 def _drain_state():
@@ -769,7 +780,7 @@ def _drain_state():
         return True, "reboot-pending"
     if os.path.exists(os.path.join(update_dir, "t3-pending")):
         return True, "t3-pending"
-    return False, None
+    return False, ""
 
 
 def collect_local_health(fleet_cfg=None):
@@ -785,12 +796,10 @@ def collect_local_health(fleet_cfg=None):
     load1, load5 = _load_average()
     nproc = os.cpu_count() or 1
     meminfo = _read_meminfo()
-    mem_total_mb = round(meminfo.get("MemTotal", 0) / 1024.0, 1)
-    mem_avail_mb = round(meminfo.get("MemAvailable", 0) / 1024.0, 1)
+    mem_total_kb = meminfo.get("MemTotal", 0)
+    mem_avail_kb = meminfo.get("MemAvailable", 0)
     swap_used_mb = round(
-        max(0, meminfo.get("SwapTotal", 0) - meminfo.get("SwapFree", 0))
-        / 1024.0,
-        1,
+        max(0, meminfo.get("SwapTotal", 0) - meminfo.get("SwapFree", 0)) / 1024.0
     )
     disk_persist_free_gb = _statvfs_free_gb("/persist", fallback="/")
     disk_tmp_free_gb = _statvfs_free_gb("/tmp")
@@ -800,7 +809,7 @@ def collect_local_health(fleet_cfg=None):
         score = 0.0
     else:
         cpu = max(0.0, 1.0 - load1 / max(nproc, 1))
-        mem = mem_avail_mb / max(mem_total_mb, 1.0)
+        mem = mem_avail_kb / max(mem_total_kb, 1024)
         dp = min(1.0, disk_persist_free_gb / 20.0)
         dt = min(1.0, disk_tmp_free_gb / 2.0)
         raw = (
@@ -808,19 +817,19 @@ def collect_local_health(fleet_cfg=None):
             + 35.0 * mem
             + 15.0 * dp
             + 10.0 * dt
-            - 5.0 * min(active_runs, 6)
+            - 5.0 * min(active_runs or 0, 6)
         )
         score = round(min(100.0, max(0.0, raw)), 1)
     return {
         "name": name,
-        "release": _read_text_file("/etc/vps/release", limit=256),
+        "release": _read_text_file("/etc/vps/release", limit=256) or "0",
         "arch": os.uname().machine,
         "slot": slot,
         "load1": load1,
         "load5": load5,
         "nproc": nproc,
-        "mem_total_mb": mem_total_mb,
-        "mem_avail_mb": mem_avail_mb,
+        "mem_total_mb": round(mem_total_kb / 1024.0),
+        "mem_avail_mb": round(mem_avail_kb / 1024.0),
         "swap_used_mb": swap_used_mb,
         "disk_persist_free_gb": disk_persist_free_gb,
         "disk_tmp_free_gb": disk_tmp_free_gb,
@@ -831,9 +840,59 @@ def collect_local_health(fleet_cfg=None):
     }
 
 
+def _remaining_timeout(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return max(0.01, remaining)
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Refresh the timeout even inside a buffered read or readline."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+        self.raw = sock.makefile("rb", buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_remaining_timeout(self.deadline))
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
+
+
 class _HealthRequestHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = 2.0
+
+    def setup(self):
+        self.deadline = time.monotonic() + 2.0
+        super().setup()
+        self.rfile.close()
+        self.rfile = io.BufferedReader(_DeadlineReader(self.connection, self.deadline))
+
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            pass
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        self.close_connection = True
+        return parsed
+
+    def flush_headers(self):
+        self.connection.settimeout(_remaining_timeout(self.deadline))
+        super().flush_headers()
+
+    def version_string(self):
+        return "senorvps-health"
 
     def log_message(self, format, *args):
         return
@@ -845,28 +904,27 @@ class _HealthRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _respond(self, status, payload, head_only=False, extra_headers=None):
         body = json.dumps(
-            payload, sort_keys=True, separators=(",", ":")
+            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
         self.end_headers()
         if not head_only:
-            try:
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            self.connection.settimeout(_remaining_timeout(self.deadline))
+            self.wfile.write(body)
 
     def _handle_health_request(self):
         head_only = self.command == "HEAD"
-        if not is_allowed_client_ip(self.client_address[0]):
-            self._respond(
-                403, {"error": "forbidden"}, head_only=head_only
-            )
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+        except ValueError:
+            self._respond(400, {"error": "invalid request target"}, head_only=head_only)
             return
         if self.command not in ("GET", "HEAD"):
             self._respond(
@@ -875,7 +933,6 @@ class _HealthRequestHandler(http.server.BaseHTTPRequestHandler):
                 extra_headers={"Allow": "GET, HEAD"},
             )
             return
-        path = urllib.parse.urlsplit(self.path).path
         if path != "/health":
             self._respond(404, {"error": "not found"}, head_only=head_only)
             return
@@ -886,6 +943,29 @@ class _HealthHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 32
+
+    def __init__(self, *args, **kwargs):
+        self.handlers = threading.BoundedSemaphore(16)
+        super().__init__(*args, **kwargs)
+
+    def verify_request(self, request, client_address):
+        return is_allowed_client_ip(client_address[0])
+
+    def process_request(self, request, client_address):
+        if not self.handlers.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.handlers.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.handlers.release()
 
 
 class _DualStackHealthHTTPServer(_HealthHTTPServer):
@@ -898,95 +978,244 @@ class _DualStackHealthHTTPServer(_HealthHTTPServer):
 
 def _create_health_server(host, port):
     if host:
-        return _HealthHTTPServer((host, port), _HealthRequestHandler)
+        server_class = _DualStackHealthHTTPServer if ":" in host else _HealthHTTPServer
+        return server_class((host, port), _HealthRequestHandler)
     if socket.has_ipv6:
         try:
             return _DualStackHealthHTTPServer(
                 ("::", port), _HealthRequestHandler
             )
-        except OSError:
-            pass
+        except OSError as error:
+            if error.errno not in (
+                errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.ENOPROTOOPT,
+                errno.EADDRNOTAVAIL,
+            ):
+                raise
     return _HealthHTTPServer(("0.0.0.0", port), _HealthRequestHandler)
 
 
-def serve_health(host, port):
-    server = _create_health_server(host, port)
+def serve_health(host, port, bind_retry_sec=10):
+    def stop(_signum, _frame):
+        raise KeyboardInterrupt
+
+    warned = False
     try:
-        server.serve_forever()
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        while True:
+            try:
+                server = _create_health_server(host, port)
+            except OSError as error:
+                if not warned:
+                    retry = f"; retrying every {bind_retry_sec:g}s" if bind_retry_sec else ""
+                    print(f"senorvps-health: cannot bind {host or '*'}:{port}: {error}{retry}", file=sys.stderr, flush=True)
+                    warned = True
+                if not bind_retry_sec:
+                    return 1
+                time.sleep(bind_retry_sec)
+            else:
+                with server:
+                    server.serve_forever()
+                return 0
     except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-    return 0
+        return 0
 
 
-def _fetch_health_json(url, timeout_s):
-    with urllib.request.urlopen(url, timeout=timeout_s) as response:
-        raw = response.read(65537)
-    if len(raw) > 65536:
-        raise ValueError("health response too large")
-    data = json.loads(raw.decode("utf-8"))
+class _DeadlineHTTPResponse(http.client.HTTPResponse):
+    def __init__(self, sock, *, method, deadline):
+        super().__init__(sock, method=method)
+        self.fp.close()
+        self.fp = io.BufferedReader(_DeadlineReader(sock, deadline))
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _parse_finite_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite JSON number")
+    return number
+
+
+def _validated_peer_health(data):
     if not isinstance(data, dict):
         raise ValueError("health response is not a JSON object")
-    name = data.get("name")
-    score = data.get("score")
+    health = {}
+    for key, low, high in (
+        ("name", 1, 64), ("release", 1, 32), ("arch", 1, 32), ("drain_reason", 0, 32),
+    ):
+        value = data.get(key)
+        if not isinstance(value, str) or not re.fullmatch(rf"[a-zA-Z0-9._-]{{{low},{high}}}", value):
+            raise ValueError(f"invalid health field: {key}")
+        health[key] = value
+    for key, minimum in (
+        ("slot", 0), ("nproc", 1), ("mem_total_mb", 0), ("mem_avail_mb", 0),
+        ("swap_used_mb", 0), ("active_runs", 0),
+    ):
+        value = data.get(key)
+        if key == "active_runs" and key in data and value is None:
+            health[key] = None
+            continue
+        if type(value) is not int or value < minimum or (key == "slot" and value > 6):
+            raise ValueError(f"invalid health field: {key}")
+        health[key] = value
+    for key in ("load1", "load5", "disk_persist_free_gb", "disk_tmp_free_gb", "score"):
+        value = data.get(key)
+        if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
+            raise ValueError(f"invalid health field: {key}")
+        if key != "score" and value < 0:
+            raise ValueError(f"invalid health field: {key}")
+        health[key] = value
+    for key in ("load1", "load5"):
+        health[key] = round(min(1_000_000.0, health[key]), 2)
     draining = data.get("draining")
-    if not isinstance(name, str):
-        raise ValueError("health response has invalid name")
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
-        raise ValueError("health response has invalid score")
-    if not math.isfinite(float(score)):
-        raise ValueError("health response has invalid score")
-    if not isinstance(draining, bool):
-        raise ValueError("health response has invalid draining")
-    return data
+    if type(draining) is not bool:
+        raise ValueError("invalid health field: draining")
+    health["draining"] = draining
+    health["score"] = 0.0 if draining else float(max(0.0, min(100.0, health["score"])))
+    return health
+
+
+def _fetch_health_json(host, port, deadline):
+    connection = http.client.HTTPConnection(host, port, timeout=_remaining_timeout(deadline))
+    connection.response_class = functools.partial(_DeadlineHTTPResponse, deadline=deadline)
+    try:
+        connection.connect()
+        sock = connection.sock
+        sock.settimeout(_remaining_timeout(deadline))
+        connection.request("GET", "/health", headers={"Connection": "close"})
+        sock.settimeout(_remaining_timeout(deadline))
+        with connection.getresponse() as response:
+            if response.status != 200:
+                return None, f"http {response.status}"
+            if response.length is not None and response.length > 65536:
+                return None, "health response too large"
+            raw = bytearray()
+            while not response.isclosed():
+                sock.settimeout(_remaining_timeout(deadline))
+                raw.extend(response.read(4096))
+                if len(raw) > 65536:
+                    return None, "health response too large"
+            _remaining_timeout(deadline)
+    finally:
+        connection.close()
+    data = json.loads(
+        raw.decode("utf-8"),
+        parse_constant=_reject_json_constant,
+        parse_float=_parse_finite_json_float,
+    )
+    return _validated_peer_health(data), None
+
+
+def _peer_endpoint(peer, default_port):
+    if peer == "::1":
+        return peer, default_port
+    match = re.fullmatch(r"(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9][a-zA-Z0-9._-]*)(?::([1-9][0-9]{0,4}))?", peer)
+    if match is None:
+        raise ValueError("invalid peer address")
+    host, port = match.groups()
+    if host.startswith("["):
+        host = ipaddress.IPv6Address(host[1:-1]).compressed
+    port = int(port) if port else default_port
+    if port > 65535:
+        raise ValueError("invalid peer port")
+    return host, port
+
+
+_MAX_FLEET_WORKERS = 16
+_FLEET_PEER_SLOTS = threading.BoundedSemaphore(_MAX_FLEET_WORKERS)
 
 
 def fleet_status(timeout_ms=1500):
-    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
+    if type(timeout_ms) is not int:
         timeout_ms = 1500
-    timeout_ms = max(200, min(5000, timeout_ms))
-    timeout_s = timeout_ms / 1000.0
+    timeout_s = max(200, min(5000, timeout_ms)) / 1000.0
+    deadline = time.monotonic() + timeout_s
     fleet_cfg = load_fleet_config()
     self_name = fleet_cfg["name"]
     port = fleet_cfg["health_port"]
-    targets = [("self", "http://127.0.0.1:%d/health" % port)]
+    local_names = {self_name.rstrip(".").lower(), "127.0.0.1", "localhost", "::1"}
+    # Prefer the health daemon running as agent and collect local data in parallel
+    # for callers without a listening daemon.
+    fallback = object()
+    targets = {fallback: None, None: ("127.0.0.1", port)}
+    unreachable = {}
     for peer in fleet_cfg["peers"]:
-        if ":" in peer:
-            url = "http://%s/health" % peer
-        else:
-            url = "http://%s:%d/health" % (peer, port)
-        targets.append((peer, url))
-    max_workers = min(8, max(1, len(targets)))
-    nodes = []
-    unreachable = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            (label, executor.submit(_fetch_health_json, url, timeout_s))
-            for label, url in targets
-        ]
-        for label, future in futures:
+        try:
+            host, peer_port = _peer_endpoint(peer, port)
+        except ValueError:
+            unreachable[peer] = "invalid peer address"
+            continue
+        if peer_port == port and host.rstrip(".").lower() in local_names:
+            continue
+        targets[peer] = (host, peer_port)
+
+    pending = deque(targets.items())
+    completed = queue.Queue()
+
+    def query():
+        while time.monotonic() < deadline:
             try:
-                data = future.result()
-            except Exception:
-                data = None
-            if data is None:
-                if label == "self":
-                    nodes.append(collect_local_health(fleet_cfg))
+                label, endpoint = pending.popleft()
+            except IndexError:
+                return
+            try:
+                if label is fallback:
+                    data, error = collect_local_health(fleet_cfg), None
                 else:
-                    unreachable.append(label)
-            else:
-                nodes.append(data)
-    nodes.sort(key=lambda node: node["name"])
-    nodes.sort(
-        key=lambda node: (not node["draining"], float(node["score"])),
-        reverse=True,
-    )
-    recommended = None
-    for node in nodes:
-        if not node["draining"]:
-            recommended = node["name"]
+                    # A system resolver can keep running after the caller's deadline.
+                    if not _FLEET_PEER_SLOTS.acquire(timeout=_remaining_timeout(deadline)):
+                        raise TimeoutError
+                    try:
+                        data, error = _fetch_health_json(*endpoint, deadline)
+                    finally:
+                        _FLEET_PEER_SLOTS.release()
+            except TimeoutError:
+                data, error = None, "timeout"
+            except (OSError, http.client.HTTPException):
+                data, error = None, "connection failed"
+            except (ValueError, RecursionError, OverflowError):
+                data, error = None, "invalid health response"
+            completed.put((label, data, error))
+
+    for _ in range(min(_MAX_FLEET_WORKERS, len(targets))):
+        if time.monotonic() >= deadline:
             break
+        threading.Thread(target=query, daemon=True).start()
+
+    results = {}
+    while len(results) < len(targets):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            label, data, error = completed.get(timeout=remaining)
+        except queue.Empty:
+            break
+        results[label] = (data, error)
+
+    nodes = []
+    local_node = None
+    for label in targets:
+        if label is fallback:
+            continue
+        data, error = results.get(label, (None, "timeout"))
+        if label is None and data is None:
+            data, error = results.get(fallback, (None, error))
+        if data is not None:
+            node = {**data, "peer": label if label is not None else "self"}
+            nodes.append(node)
+            if label is None:
+                local_node = node
+        elif label is not None:
+            unreachable[label] = error
+    nodes.sort(key=lambda node: (node["draining"], -node["score"], node["name"]))
+    recommended = next(
+        (self_name if node is local_node else node["peer"] for node in nodes if not node["draining"]),
+        None,
+    )
     return {
         "self": self_name,
         "recommended": recommended,
@@ -1017,7 +1246,7 @@ def server_info(catalog):
         "tools": tools,
         "skills": sorted(catalog.by_name),
     }
-    return json.dumps(info, sort_keys=True, separators=(",", ":"))
+    return json.dumps(info, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def _text_result(text, is_error=False):
@@ -1039,7 +1268,7 @@ def call_tool(catalog, name, arguments):
             return _text_result("timeout_ms must be between 200 and 5000", True)
         payload = fleet_status(timeout_ms)
         return _text_result(
-            json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         )
     if name == "skill_list":
         entries = []
@@ -1054,7 +1283,7 @@ def call_tool(catalog, name, arguments):
                     "description": description,
                 }
             )
-        return _text_result(json.dumps(entries, separators=(",", ":")))
+        return _text_result(json.dumps(entries, separators=(",", ":"), allow_nan=False))
     if name == "skill_read":
         skill_name = arguments.get("name")
         if not isinstance(skill_name, str) or not skill_name:
@@ -1281,19 +1510,22 @@ def main(argv=None):
     parser.add_argument("--serve-health", action="store_true")
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--bind-retry-sec", type=float, default=10)
     args = parser.parse_args(argv)
     if args.serve_health:
+        if not math.isfinite(args.bind_retry_sec) or args.bind_retry_sec < 0:
+            parser.error("--bind-retry-sec must be finite and nonnegative")
         port = args.port
         if port is None:
             port = load_fleet_config()["health_port"]
-        return serve_health(args.host, port)
+        return serve_health(args.host, port, args.bind_retry_sec)
     catalog = Catalog(_resolve_skills_dir(args.skills_dir))
 
     stdout = sys.stdout.buffer
     stdin = sys.stdin.buffer
 
     def send(payload):
-        data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+        data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         stdout.write(data.encode("utf-8") + b"\n")
         stdout.flush()
 
@@ -1305,7 +1537,11 @@ def main(argv=None):
             if _json_nesting_exceeded(text):
                 send(_error(None, -32700, "Parse error"))
                 continue
-            message = json.loads(text)
+            message = json.loads(
+                text,
+                parse_constant=_reject_json_constant,
+                parse_float=_parse_finite_json_float,
+            )
         except (UnicodeDecodeError, ValueError, RecursionError):
             send(_error(None, -32700, "Parse error"))
             continue

@@ -9,19 +9,20 @@ let
   settings = config.vps;
   inherit (config.vps) release;
   slotOffset = if settings.fleet.slot > 1 then settings.fleet.slot - 1 else 0;
+  pad2 = n: if n < 10 then "0${toString n}" else toString n;
   backupAt =
     if slotOffset > 0 && settings.backup.at == "03:30" then
-      "0${toString (3 + slotOffset)}:30"
+      "${pad2 (3 + slotOffset)}:30"
     else
       settings.backup.at;
   updateAt =
     if slotOffset > 0 && settings.updates.window == "04:00" then
-      "0${toString (4 + slotOffset)}:00"
+      "${pad2 (4 + slotOffset)}:00"
     else
       settings.updates.window;
   compactAt =
     if slotOffset > 0 && settings.maintenance.t3_compact_at == "Sun 04:30" then
-      "Sun 0${toString (4 + slotOffset)}:30"
+      "Sun ${pad2 (4 + slotOffset)}:30"
     else
       settings.maintenance.t3_compact_at;
   path = with pkgs; [
@@ -948,7 +949,13 @@ in
       ExecStart = "${lib.getExe pkgs.vps.senormcp} --serve-health --port ${toString settings.fleet.health_port}";
       Restart = "on-failure";
       RestartSec = "5s";
+      TasksMax = 32;
+      MemoryMax = "64M";
       NoNewPrivileges = true;
+      PrivateDevices = true;
+      RestrictNamespaces = true;
+      LockPersonality = true;
+      SystemCallFilter = "@system-service";
       ProtectSystem = "strict";
       ProtectHome = "read-only";
       ProtectKernelTunables = true;

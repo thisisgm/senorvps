@@ -62,11 +62,13 @@ pkgs.testers.runNixOSTest {
     import json, urllib.request
     with urllib.request.urlopen("http://127.0.0.1:9108/health", timeout=3) as response:
         assert response.status == 200, response.status
+        assert response.headers["Server"] == "senorvps-health", response.headers
+        assert response.headers["Connection"] == "close", response.headers
         data = json.loads(response.read().decode("utf-8"))
     assert data["draining"] is False, data
     assert isinstance(data["score"], (int, float)) and data["score"] > 0, data
     """
-        server.succeed("python3 -c " + shlex.quote(fleet_health_check))
+        server.wait_until_succeeds("python3 -c " + shlex.quote(fleet_health_check))
     with subtest("senormcp and skills"):
         server.succeed("test -e /run/current-system/sw/share/senorvps/skills/senorvps-environment/SKILL.md")
         server.succeed("grep -Fq senormcp /etc/codex/config.toml")
@@ -143,6 +145,7 @@ pkgs.testers.runNixOSTest {
     fleet_payload = json.loads(fleet["content"][0]["text"])
     assert fleet_payload["self"] == "server", fleet_payload
     assert fleet_payload["recommended"] == "server", fleet_payload
+    assert [node["peer"] for node in fleet_payload["nodes"]] == ["self"], fleet_payload
     p.stdin.close()
     assert p.wait(timeout=10) == 0
     """
