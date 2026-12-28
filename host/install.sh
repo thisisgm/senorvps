@@ -41,16 +41,53 @@ start_install_log() {
   log_pid=$!
 }
 
-wait_for_log() {
-  local log_pid=$1
-  # Bash 5.0 can lose track of an earlier process substitution.
-  wait "$log_pid" 2>/dev/null || {
-    local waited=0
-    while kill -0 "$log_pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
-      sleep 0.05
-      waited=$((waited + 1))
+wait_for_processes() {
+  local attempts=$1 pid
+  local -a running
+  shift
+  while :; do
+    running=()
+    for pid; do
+      if kill -0 "$pid" 2>/dev/null; then running+=("$pid"); fi
     done
-  }
+    if [ "${#running[@]}" -eq 0 ]; then return 0; fi
+    if [ "$attempts" -eq 0 ]; then return 1; fi
+    set -- "${running[@]}"
+    sleep 0.025
+    attempts=$((attempts - 1))
+  done
+}
+
+# Record descendants first while their parent links still exist.
+collect_process_tree() {
+  local pid=$1 child
+  for child in $(pgrep -P "$pid" 2>/dev/null); do
+    collect_process_tree "$child"
+  done
+  process_tree+=("$pid")
+}
+
+stop_process_tree() {
+  local pid=$1
+  local -a process_tree=()
+  collect_process_tree "$pid"
+  kill -TERM -- "${process_tree[@]}" 2>/dev/null || true
+  if ! wait_for_processes 12 "${process_tree[@]}"; then
+    kill -KILL -- "${process_tree[@]}" 2>/dev/null || true
+    wait_for_processes 2 "${process_tree[@]}" || true
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
+}
+
+wait_for_worker() {
+  local pid=$1 attempts=${2:-200}
+  local -a process_tree=()
+  # Poll first because a worker may be wedged or untracked by Bash.
+  if ! wait_for_processes "$attempts" "$pid"; then
+    collect_process_tree "$pid"
+    kill -KILL -- "${process_tree[@]}" 2>/dev/null || true
+  fi
+  if wait_for_processes 2 "$pid"; then wait "$pid" 2>/dev/null || true; fi
 }
 
 stop_install_log() {
@@ -60,7 +97,7 @@ stop_install_log() {
       restore_log_fd=
     fi
     exec 1>&"$install_stdout" 2>&"$install_stderr"
-    wait_for_log "$log_pid"
+    wait_for_worker "$log_pid" "${1:-200}"
     log_pid=
   fi
 }
@@ -104,7 +141,19 @@ clear_progress() {
 
 start_heartbeat() {
   if [ "$progress_visible" -eq 1 ]; then
-    (while sleep 1; do draw_progress $'\r\033[K' ""; done) >/dev/null 2>&1 &
+    (
+      local previous_job=${!:-}
+      # Reap the timer on cancellation so it cannot outlive the installer.
+      trap 'if [ "${!:-}" != "$previous_job" ]; then
+        kill "$!" 2>/dev/null || true
+        wait "$!" 2>/dev/null || true
+      fi; exit 0' TERM
+      while :; do
+        sleep 1 &
+        wait "$!"
+        draw_progress $'\r\033[K' ""
+      done
+    ) >/dev/null 2>&1 &
     heartbeat_pid=$!
   fi
 }
@@ -112,7 +161,7 @@ start_heartbeat() {
 stop_heartbeat() {
   if [ -n "$heartbeat_pid" ]; then
     kill "$heartbeat_pid" 2>/dev/null || true
-    wait "$heartbeat_pid" 2>/dev/null || true
+    wait_for_worker "$heartbeat_pid" 2
     heartbeat_pid=
   fi
 }
@@ -128,7 +177,10 @@ finish_install() {
     [ "$status" -ne 0 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; then
     tail -n 40 /nixos/var/log/tailscale-join.log >&2
   fi
-  stop_install_log
+  case $status in
+    130|143) stop_install_log 8 ;;
+    *) stop_install_log ;;
+  esac
 
   case $status in
     0|130|143) [ -z "$install_log" ] || rm -f -- "$install_log"; return ;;
@@ -162,14 +214,13 @@ finish_install() {
 run_restore() {
   local password=${RESTIC_PASSWORD:-} line rc=0
   if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then password=$(cat -- "$RESTIC_PASSWORD_FILE") || return; fi
-  restore_notice_file=$(mktemp) || return
-  # Keep the full stream in the session log and capture only the dump notice.
+  # Own the restore's temporary files so cleanup can remove them after a forced stop.
+  restore_dir=$(mktemp -d) || return
+  # Use an interruptible wait without moving the SSH prompt off the foreground TTY.
   exec {restore_log_fd}>&1
-  # Wait on a separate process group so the signal trap can stop the restore.
-  set -m
   (
-    set +m
-    bash "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
+    trap 'exit 143' TERM
+    TMPDIR=$restore_dir bash "$@" {restore_log_fd}>&- 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
       if [ -n "$password" ]; then line=${line//"$password"/[REDACTED]}; fi
       printf '%s\n' "$line" >&"$restore_log_fd"
       case $line in
@@ -177,17 +228,26 @@ run_restore() {
           printf '%s\n' "$line" ;;
       esac
     done
-  ) > "$restore_notice_file" &
+  ) > "$restore_dir/notice" &
   restore_pid=$!
-  set +m
   wait "$restore_pid" || rc=$?
   restore_pid=
   exec {restore_log_fd}>&-
   restore_log_fd=
-  restore_notice=$(<"$restore_notice_file")
-  rm -f -- "$restore_notice_file"
-  restore_notice_file=
+  restore_notice=$(<"$restore_dir/notice")
+  stop_restore
   return "$rc"
+}
+
+stop_restore() {
+  if [ -n "$restore_pid" ]; then
+    stop_process_tree "$restore_pid"
+    restore_pid=
+  fi
+  if [ -n "$restore_dir" ]; then
+    rm -rf -- "$restore_dir"
+    restore_dir=
+  fi
 }
 
 show_restore_notice() {
@@ -359,11 +419,7 @@ EOF
 }
 
 cleanup(){
-  if [ -n "$restore_pid" ]; then
-    kill -TERM -- "-$restore_pid" 2>/dev/null || true
-    wait "$restore_pid" 2>/dev/null || true
-  fi
-  if [ -n "$restore_notice_file" ]; then rm -f -- "$restore_notice_file"; fi
+  stop_restore
   if [ -n "$download_pid" ]; then
     kill -TERM -- "-$download_pid" 2>/dev/null || true
     wait "$download_pid" 2>/dev/null || true
@@ -441,7 +497,7 @@ stop_tailscale() {
     ts_pid=
   fi
   if [ -n "$ts_log_pid" ]; then
-    wait_for_log "$ts_log_pid"
+    wait_for_worker "$ts_log_pid"
     ts_log_pid=
   fi
   if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; ts_key=; fi
@@ -1013,7 +1069,7 @@ main() {
   restore_tmp=
   restore_log_fd=
   restore_pid=
-  restore_notice_file=
+  restore_dir=
   download_owned=0
   download_pid=
   init_install_ui
@@ -1084,6 +1140,28 @@ main() {
   cfg_name=server
   if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
 
+  if [ -n "$restore_repo" ]; then
+    if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
+      [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
+        die "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed"
+      }
+    elif [ -n "${RESTIC_PASSWORD:-}" ]; then
+      :
+    elif [ -t 0 ]; then
+      clear_progress
+      printf 'Backup password: ' >&"$install_stderr"
+      IFS= read -rs restore_pw || restore_pw=
+      printf '\n' >&"$install_stderr"
+      [ -n "$restore_pw" ] || die "backup password is empty: stop, nothing changed"
+      restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
+      chmod 600 "$restore_pw_file"
+      printf '%s\n' "$restore_pw" > "$restore_pw_file"
+      restore_pw=
+    else
+      die "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed"
+    fi
+  fi
+
   install_preflight
   check_host_tailscaled
   check_tailscale_ready
@@ -1106,27 +1184,6 @@ main() {
   ensure_prereqs curl python3 zstd ssh-keygen grub-editenv pgrep ip
   stop_heartbeat
   if [ -n "$server_toml_file" ]; then read_config "$server_toml_file" >/dev/null; fi
-  if [ -n "$restore_repo" ]; then
-    if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
-      [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
-        die "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed"
-      }
-    elif [ -n "${RESTIC_PASSWORD:-}" ]; then
-      :
-    elif [ -t 0 ]; then
-      clear_progress
-      printf 'Backup password: ' >&"$install_stderr"
-      IFS= read -rs restore_pw || restore_pw=
-      printf '\n' >&"$install_stderr"
-      [ -n "$restore_pw" ] || die "backup password is empty: stop, nothing changed"
-      restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
-      chmod 600 "$restore_pw_file"
-      printf '%s\n' "$restore_pw" > "$restore_pw_file"
-      restore_pw=
-    else
-      die "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed"
-    fi
-  fi
 
   if [ -n "$restore_repo" ]; then
     restore_script=$(dirname "$0")/restore.sh
