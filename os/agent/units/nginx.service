@@ -1,0 +1,7 @@
+[Unit]
+Description=nginx
+[Service]
+ExecStart=/usr/bin/nginx
+ExecReload=/bin/kill -HUP $MAINPID
+[Install]
+WantedBy=default.target

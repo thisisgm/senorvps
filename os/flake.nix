@@ -1,0 +1,68 @@
+{
+  description = "Nixstead: a declared server for coding agents";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    preservation.url = "github:nix-community/preservation";
+    # The settings of one server. Each server puts its own file here: --override-input settings path:/persist/vps/server.toml
+    settings = {
+      url = "path:./server.toml";
+      flake = false;
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      preservation,
+      settings,
+    }:
+    let
+      system = "x86_64-linux";
+      inherit (nixpkgs) lib;
+      pkgs = import nixpkgs {
+        inherit system;
+        config = { };
+        overlays = [ self.overlays.default ];
+      };
+      server =
+        extra:
+        lib.nixosSystem {
+          modules = [
+            self.nixosModules.default
+            {
+              nixpkgs.hostPlatform = system;
+              vps = fromTOML (builtins.readFile settings);
+            }
+          ]
+          ++ extra;
+        };
+    in
+    {
+      overlays.default = final: _: { vps = import ./pkgs final; };
+      nixosModules.default = {
+        imports = [
+          preservation.nixosModules.default
+          ./options.nix
+          ./system.nix
+          ./agents.nix
+          ./care.nix
+        ];
+        nixpkgs.overlays = [ self.overlays.default ];
+        environment.etc."vps/source".source = self;
+        system.extraDependencies = [
+          nixpkgs.outPath
+          preservation.outPath
+        ]; # updates must not depend on GitHub answering
+        vps.release = import ./release.nix;
+      };
+      nixosConfigurations = {
+        server = server [ ];
+        container = server [ ./container.nix ];
+      };
+      packages.${system} = pkgs.vps;
+      checks.${system} = import ./checks.nix { inherit self pkgs; };
+      formatter.${system} = pkgs.nixfmt-tree;
+    };
+}

@@ -1,0 +1,46 @@
+# Side by side with t3OS, 2026-12-27
+
+Same rented server (Hetzner CPX32, 4 shared CPUs, 8 GB), two containers. t3OS 0.0.8's own setup ran in an Ubuntu 26.04 container,
+because t3OS itself installs only on a PC. Its desktop, its updates and its boot were therefore not compared.
+Scripts: `tests/compare/`, results: `tests/results/compare/`.
+
+## Tasks
+Ordinary commands, each tried once as an agent would type it, without repairing anything.
+
+| | This system | t3OS |
+|---|---|---|
+| Worked at once | 77 of 78 | 56 of 78 |
+| Real agent, 6 jobs, no hints | 6 of 6 | 6 of 6 |
+
+- Our one failure: first use of `cargo` while another task was halfway through installing Rust the official way. Ubuntu has the same gap.
+- One job of the real agent failed at first here, because OpenCode itself did not start when six started at once. It passed when repeated and in a later run of all six.
+- On t3OS most failures are programs that are not installed yet, or `apt` without `sudo`. An agent there can fix those itself, which costs extra steps.
+
+## Speed
+Median of three rounds in milliseconds, lower is better.
+
+| Work | This system | t3OS | |
+|---|---|---|---|
+| jq, 200,000 items | 292 | 932 | 3.2 times faster |
+| sort, 1m lines | 65 | 390 | 6.0 times faster |
+| diff, 1m lines | 30 | 775 | 26.2 times faster |
+| wc, 1m lines | 8 | 165 | 20.4 times faster |
+| fd, find files | 13 | 33 | 2.6 times faster |
+| rg, search code | 78 | 82 | same |
+| git status | 208 | 216 | same |
+| node start | 47 | 54 | 1.2 times faster |
+| python start | 29 | 24 | 1.2 times slower |
+| bash start | 6 | 3 | 2.0 times slower |
+| shell script, 160 commands | 359 | 564 | 1.6 times faster |
+| gcc --version | 11 | 2 | 4.3 times slower |
+| gcc, one file | 118 | 78 | 1.5 times slower |
+| node, CPU work | 2355 | 2074 | 1.1 times slower |
+| python, CPU work | 3675 | 3730 | same |
+| ffmpeg, 5 s video | 763 | 823 | same |
+| npm ci, warm cache | 1410 | 1435 | same |
+
+- Node differs: 24 here, 26 on t3OS. That may explain the CPU line.
+- A whole C project (Lua, `make -j4`): 4.3 s against 3.0 to 3.1 s. The compiler itself is slower, not only its start: Ubuntu builds GCC with
+  profile data, nixpkgs does not. A tuned GCC is planned for release 17.
+- `gcc` starts through a script of Nix, about 8 ms per call. Bash loads its language tables, about 3 ms.
+- Before this test, a start of Bash took 10 ms here. Two causes were removed: a call of `id` in our Bash file, and OpenSSL in every small command.

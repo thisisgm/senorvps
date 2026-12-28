@@ -1,0 +1,4 @@
+ok   postgres (6s)
+ok   redis (4s)
+ok   nginx (5s)
+ok   mariadb (3s)

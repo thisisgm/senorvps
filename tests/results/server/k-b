@@ -1,0 +1,14 @@
+ok    npm_g 3s
+ok    npx 2s
+ok    corepack 1s
+ok    sharp 2s
+ok    esbuild 2s
+ok    bettersqlite 1s
+ok    nodegyp 10s
+ok    vite_app 7s
+ok    prisma 15s
+ok    node_pinned 11s
+ok    nvm 8s
+ok    playwright 73s
+ok    playwright_deps 3s
+ok    wrangler 14s

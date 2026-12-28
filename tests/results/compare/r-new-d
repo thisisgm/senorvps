@@ -1,0 +1,18 @@
+ok    use_ffmpeg 0s
+ok    use_psql 6s
+ok    use_redis-cli 2s
+ok    use_terraform 2s
+ok    use_php 1s
+ok    use_convert 0s
+ok    use_yq 0s
+ok    use_java 2s
+ok    use_cloudflared 1s
+ok    use_chromium 2s
+FAIL  use_cargo rc=1 error: rustup could not choose a version of cargo to run, because one wasn't specified explicitly, and no default is configured.
+ok    use_go 0s
+ok    login_shell 0s
+ok    unknown_cmd 0s
+ok    stable_c 1s
+ok    node_path 0s
+ok    py_path 0s
+ok    cron_runs 66s

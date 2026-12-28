@@ -1,0 +1,27 @@
+build: finished
+tasks a: 26 ok, 0 failed
+tasks b: 14 ok, 0 failed
+tasks c: 20 ok, 0 failed
+tasks d: 18 ok, 0 failed
+security: 21 ok, 0 problems
+apt: 18 ok, 1 failed
+list 1: 30 of 30 installed
+list 1: 30 of 30 installed
+list 1: 30 of 30 installed
+list 2: 21 of 21 installed
+list 2: 21 of 21 installed
+list 2: 21 of 21 installed
+list 2: 20 of 20 installed
+sample 11
+BROKEN deb xye: xye:absent
+BROKEN deb noiz2sa: noiz2sa:absent
+BROKEN deb flobopuyo: flobopuyo:absent
+seed 11: 22 of 25 work
+sample 12
+BROKEN deb node-browser-pack: cmd.js:absent
+BROKEN deb seek-bzip: seek-bzip-table:absent
+BROKEN deb clang-tools-21: hmaptool:absent
+seed 12: 22 of 25 work
+sample 13
+seed 13: 25 of 25 work
+ALL-DONE

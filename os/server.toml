@@ -1,0 +1,21 @@
+name = "server"
+timezone = "UTC"
+
+[admin]
+ssh_keys = ["@KEY@"]
+
+[agents]
+root = false
+t3_first = "0.1.17"
+
+[updates]
+window = "04:00"
+channel = "http://10.0.2.2:8099/channel"
+keys = ["@CACHEKEY@"]
+
+[backup]
+at = "03:30"
+to = "rest:http://10.0.2.2:8098/server"
+
+[hosts]
+"db.internal" = "10.1.2.3"

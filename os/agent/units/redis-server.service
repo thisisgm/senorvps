@@ -1,0 +1,8 @@
+[Unit]
+Description=Redis
+[Service]
+Type=notify
+StateDirectory=redis
+ExecStart=/usr/bin/redis-server --dir %S/redis --bind 127.0.0.1 --port 6379 --supervised systemd
+[Install]
+WantedBy=default.target

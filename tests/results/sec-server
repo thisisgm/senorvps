@@ -1,0 +1,26 @@
+ok blocked   real root through sudo
+ok blocked   become root through su
+ok blocked   change /etc
+ok blocked   change system programs
+ok blocked   read server secrets
+ok blocked   change server.toml
+ok blocked   read SSH host key
+ok blocked   read Tailscale identity
+ok blocked   read admin home
+ok blocked   change boot menu
+ok blocked   look into old system disk
+ok blocked   cloud metadata
+ok blocked   restart server
+ok blocked   stop Tailscale
+ok blocked   load kernel module
+ok blocked   trusted nix user
+ok works     internet
+ok works     own background service
+ok works     own memory group
+ok works     docker hello
+ok works     user namespaces for browser sandbox
+uid=1000(agent) gid=1000(agent) groups=1000(agent)
+65536
+bbr
+Y
+/persist/swapfile file 1024M 0B -1

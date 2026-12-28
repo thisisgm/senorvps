@@ -1,0 +1,100 @@
+# ubuntu	kind	nix	proof. Only where Ubuntu makes the command at install time, or where the wrapped Nix package is the usable one
+imagemagick	nix	imagemagick	bin/magick bin/convert bin/identify
+build-essential	base		bin/gcc bin/g++ bin/make
+gcc	base		bin/gcc
+g++	base		bin/g++
+libc6-dev	base		bin/gcc
+python3	base		bin/python3
+python3-minimal	base		bin/python3
+python3-full	base		bin/python3
+python3-dev	base		bin/python3
+python3-venv	base		bin/python3
+python3-pip	base		bin/pip3
+python3-setuptools	py	setuptools	
+python-is-python3	base		bin/python
+nodejs	base		bin/node
+npm	base		bin/npm
+ca-certificates	base		
+apt-transport-https	base		
+software-properties-common	base		
+gnupg	nix	gnupg	bin/gpg
+cron	base		bin/crontab
+podman	base		bin/podman
+docker.io	base		bin/docker
+docker-ce	base		bin/docker
+docker-ce-cli	base		bin/docker
+containerd.io	base		bin/docker
+docker-compose-v2	base		bin/docker-compose
+docker-compose-plugin	base		bin/docker-compose
+docker-buildx-plugin	base		bin/docker
+clang	nix	clang	bin/clang bin/clang++
+default-jdk	nix	jdk	bin/java bin/javac
+default-jdk-headless	nix	jdk	bin/java bin/javac
+default-jre	nix	jdk	bin/java
+default-jre-headless	nix	jdk	bin/java
+openjdk-21-jdk	nix	jdk21	bin/java bin/javac
+openjdk-21-jdk-headless	nix	jdk21	bin/java bin/javac
+openjdk-21-jre-headless	nix	jdk21	bin/java
+openjdk-17-jdk	nix	jdk17	bin/java bin/javac
+openjdk-17-jdk-headless	nix	jdk17	bin/java bin/javac
+openjdk-25-jdk	nix	jdk25	bin/java bin/javac
+openjdk-25-jdk-headless	nix	jdk25	bin/java bin/javac
+mysql-server	nix	mariadb	bin/mariadbd bin/mysql
+mariadb-server	nix	mariadb	bin/mariadbd bin/mysql
+default-mysql-client	nix	mariadb	bin/mysql
+libreoffice	nix	libreoffice	bin/soffice
+chromium	nix	chromium	bin/chromium
+chromium-browser	nix	chromium	bin/chromium
+google-chrome-stable	nix	chromium	bin/chromium
+vim	nix	vim	bin/vim
+# not in Ubuntu's archive, but agents ask for them after adding a vendor's source
+kubectl	nix	kubectl	bin/kubectl
+terraform	nix	opentofu	bin/tofu
+opentofu	nix	opentofu	bin/tofu
+cloudflared	nix	cloudflared	bin/cloudflared
+awscli	nix	awscli2	bin/aws
+google-cloud-cli	nix	google-cloud-sdk	bin/gcloud
+yq	nix	yq-go	bin/yq
+deno	nix	deno	bin/deno
+mise	nix	mise	bin/mise
+bun	base		bin/bun
+uv	base		bin/uv
+gh	base		bin/gh
+yarn	nix	yarn	bin/yarn
+libssl-dev	nix	openssl	pc/libssl.pc pc/libcrypto.pc
+cmake	nix	cmake	bin/cmake bin/ctest
+ninja-build	nix	ninja	bin/ninja
+ffmpeg	nix	ffmpeg	bin/ffmpeg bin/ffprobe
+curl	base		bin/curl
+git	base		bin/git
+xxd	base		bin/xxd
+libcurl4-openssl-dev	nix	curl	pc/libcurl.pc
+rustc	nix	rustc cargo	bin/rustc bin/cargo
+netcat-openbsd	base		bin/nc
+tigervnc-standalone-server	nix	tigervnc	bin/Xvnc bin/vncpasswd
+tigervnc-common	nix	tigervnc	bin/vncpasswd
+tigervnc-tools	nix	tigervnc	bin/vncpasswd
+fnm	nix	fnm	bin/fnm
+ccusage	nix	ccusage	bin/ccusage
+php-cli	nix	php	bin/php
+php	nix	php	bin/php
+rustup	nix	rustup	bin/rustup bin/cargo
+psmisc	base		bin/killall
+dnsutils	nix	bind	bin/dig bin/nslookup
+bind9-dnsutils	nix	bind	bin/dig bin/nslookup
+poetry	nix	poetry	bin/poetry
+# Python packages that pip has to compile
+pip-pygobject	py	pygobject	
+python3-gi	meta	libgirepository-2.0-dev libcairo2-dev libffi-dev pip-pygobject	
+python3-gi-cairo	meta	python3-gi	
+pip-dbus	py	dbus-python	
+python3-dbus	meta	libdbus-1-dev libglib2.0-dev pip-dbus	
+p7zip-full	meta	7zip	
+p7zip	meta	7zip	
+llvm	nix	llvm	bin/llvm-nm bin/opt bin/llc
+musl	deb		
+musl-dev	deb		
+musl-tools	deb		
+dietlibc-dev	deb		
+libglib2.0-bin	nix	glib	bin/gsettings bin/gdbus
+node-outpipe	deb		

@@ -1,0 +1,5 @@
+ok   own unit in /etc/systemd/system (1s)
+ok   deb from Ubuntu (8s)
+ok   python3 module (3s)
+ok   vendor .deb file (1s)
+ok   vendor repository lines (0s)

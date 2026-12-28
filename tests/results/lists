@@ -1,0 +1,22 @@
+part 1:1/3
+list 1: 30 of 30 installed
+/dev/sda1       237G  205G   23G  91% /
+part 1:2/3
+list 1: 30 of 30 installed
+/dev/sda1       237G  205G   22G  91% /
+part 1:3/3
+list 1: 30 of 30 installed
+/dev/sda1       237G  203G   24G  90% /
+part 2:1/4
+list 2: 21 of 21 installed
+/dev/sda1       237G  203G   24G  90% /
+part 2:2/4
+list 2: 21 of 21 installed
+/dev/sda1       237G  203G   24G  90% /
+part 2:3/4
+list 2: 21 of 21 installed
+/dev/sda1       237G  207G   21G  92% /
+part 2:4/4
+list 2: 20 of 20 installed
+/dev/sda1       237G  206G   22G  91% /
+all-parts-done

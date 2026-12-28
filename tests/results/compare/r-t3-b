@@ -1,0 +1,14 @@
+ok    npm_g 3s
+ok    npx 2s
+FAIL  corepack rc=127 bash: line 1: corepack: command not found
+ok    sharp 3s
+ok    esbuild 3s
+ok    bettersqlite 1s
+ok    nodegyp 13s
+ok    vite_app 8s
+ok    prisma 31s
+ok    node_pinned 18s
+ok    nvm 8s
+ok    playwright 15s
+ok    playwright_deps 7s
+ok    wrangler 13s

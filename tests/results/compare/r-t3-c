@@ -1,0 +1,20 @@
+ok    uv_numpy 7s
+ok    uv_run 1s
+ok    uv_tool 1s
+ok    opencv 2s
+ok    psycopg 0s
+ok    weasy 4s
+FAIL  rustup rc=101 error: cannot install while Rust is installed
+ok    go_dl 19s
+ok    bun_sh 3s
+ok    deno_sh 2s
+ok    mise 6s
+ok    skip 0s
+FAIL  missing_auto rc=127 bash: line 1: cowsay: command not found
+ok    missing_ffmpeg 1s
+ok    venv_std 10s
+FAIL  pip_import rc=1 error: externally-managed-environment
+FAIL  nixrun rc=127 bash: line 1: nix: command not found
+FAIL  nixshell rc=127 bash: line 1: nix: command not found
+FAIL  docker rc=127 bash: line 1: docker: command not found
+ok    ghcli 0s

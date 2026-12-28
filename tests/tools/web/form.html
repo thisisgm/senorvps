@@ -1,0 +1,2 @@
+<!doctype html><title>Form</title><form id=f><label>Amount <input id=n type=number step=0.01></label><label>Day <input id=d type=date></label><label>Short <input id=t maxlength=5></label><label>Name <input id=v value=abc></label><button>Go</button></form><pre id=o></pre>
+<script>const $=i=>document.getElementById(i);$('f').onsubmit=e=>{e.preventDefault();$('o').textContent=['n','d','t','v'].map(i=>$(i).value).join('|')}</script>

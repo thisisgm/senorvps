@@ -1,0 +1,12 @@
+tools ['screen_info', 'screenshot', 'click', 'move', 'drag', 'type_text', 'key', 'scroll', 'windows', 'open_url', 'launch', 'wait']
+Private screen: space 1, DISPLAY=:101. Run `echo "$DISPLAY"` in the next shell. If it differs, prefix GUI commands with DISPLAY=:101. Could not confirm Tailscale sharing. To watch, use an SSH tunnel (`ssh -o ExitOnForwardFailure=yes -L 5911:localhost
+shell of the session has DISPLAY :101
+opened. Wait for it to load. Then take a screenshot.
+window after 3 s: 0x400002 0 0 1440 900 Hello page - Chromium
+screenshot 52176
+rc 0
+window after 3 s: 0x400002 0 0 1440 900 Hello page - Chromium
+screenshot 52176
+rc 0
+1	:101	5911	Python3 · agent
+2	:102	5912	Python3 · agent

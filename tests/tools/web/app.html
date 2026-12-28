@@ -1,0 +1,2 @@
+<!doctype html><title>App</title><style>.g{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.c{padding:12px;border:1px solid #ccc;border-radius:8px}</style><div class=g id=g></div>
+<script>const g=document.getElementById('g');for(let i=0;i<2000;i++){const d=document.createElement('div');d.className='c';d.innerHTML=`<b>Item ${i}</b><p>Price $${(i*1.37).toFixed(2)}</p>`;g.append(d)};let s=0;for(let i=0;i<3e6;i++)s=(s*31+i)%1000003;document.title='App '+s</script>

@@ -1,0 +1,18 @@
+ok    use_ffmpeg 0s
+FAIL  use_psql rc=127 bash: line 1: psql: command not found
+FAIL  use_redis-cli rc=127 bash: line 1: redis-cli: command not found
+FAIL  use_terraform rc=127 bash: line 1: terraform: command not found
+FAIL  use_php rc=127 bash: line 1: php: command not found
+ok    use_convert 0s
+FAIL  use_yq rc=127 bash: line 1: yq: command not found
+FAIL  use_java rc=127 bash: line 1: java: command not found
+FAIL  use_cloudflared rc=127 bash: line 1: cloudflared: command not found
+FAIL  use_chromium rc=127 bash: line 1: chromium: command not found
+ok    use_cargo 0s
+ok    use_go 0s
+ok    login_shell 0s
+ok    unknown_cmd 0s
+FAIL  stable_c rc=1 Package openssl was not found in the pkg-config search path.
+ok    node_path 0s
+ok    py_path 0s
+FAIL  cron_runs rc=1 

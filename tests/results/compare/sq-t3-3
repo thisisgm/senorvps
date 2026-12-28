@@ -1,0 +1,17 @@
+jq, 200,000 items	883.4
+sort, 1m lines	381.1
+diff, 1m lines	774.7
+wc, 1m lines	164.9
+fd, find files	32.4
+rg, search code	95.8
+git status	227.4
+node start	50.8
+python start	19.6
+bash start	2.3
+shell script, 160 commands	511.3
+gcc --version	2.2
+gcc, one file	73.5
+node, CPU work	2068.6
+python, CPU work	3730.1
+ffmpeg, 5 s video	827.3
+npm ci, warm cache	1435.0

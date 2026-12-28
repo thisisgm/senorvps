@@ -1,0 +1,9 @@
+[Unit]
+Description=MariaDB
+[Service]
+Type=notify
+ExecStartPre=/bin/sh -c '[ -d %h/.local/state/mariadb/mysql ] || mariadb-install-db --auth-root-authentication-method=normal --datadir=%h/.local/state/mariadb'
+ExecStart=/usr/bin/mariadbd --datadir=%h/.local/state/mariadb --socket=/run/mysqld/mysqld.sock --bind-address=127.0.0.1
+TimeoutStartSec=120
+[Install]
+WantedBy=default.target
