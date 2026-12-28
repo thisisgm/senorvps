@@ -752,6 +752,11 @@ let
       fi
       minisign -Vqm new.json -P "$(cat /persist/vps/release.pub)" || { say "update refused: release file is not signed by us"; exit 1; }
       v=$(jq -r .version new.json); flake=$(jq -r .source new.json); urgent=$(jq -r '.urgent // false' new.json)
+      if [ -n "$lv" ] && [ "$v" != "$lv" ]; then say "update refused: manifest version $v does not match latest $lv"; exit 1; fi
+      if ! [[ "$v" =~ ^[1-9][0-9]*$ ]] || ! [ "$v" -gt 0 ] 2>/dev/null; then
+        say "update refused: invalid manifest version $v"
+        exit 1
+      fi
       if [ "$v" -lt "$now" ]; then say "update refused: version $v is older than $now"; exit 1; fi
       [ "$v" = "$now" ] && [ "$toml" = "$(cat toml 2>/dev/null)" ] && { rm -f reboot-pending; echo "nothing new"; exit 0; }
     fi
