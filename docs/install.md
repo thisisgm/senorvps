@@ -2,9 +2,11 @@
 
 ## Before you start
 
-Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). The root filesystem must be ext4 with at least 10 GB free. The installer needs `/boot/grub` and plain block devices for the root and GRUB filesystems. It rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
+You need a Tailscale account (the free tier works), the Tailscale client on your computer or phone, and a working SSH public key.
 
-Have a working SSH public key, a client on your Tailscale network, and access to the VPS console. Use the console as a fallback during the reboot. The existing SSH session will drop at reboot and the new system closes SSH and application ports on the public interface. You can join Tailscale through interactive approval or a protected auth key file. If the old OS already runs Tailscale, plan access before stopping its daemon so the installer can enroll the new system separately.
+Use a fresh Ubuntu or Debian VPS on `x86_64` or ARM64 (`aarch64` in `uname -m`). We recommend 2 GB RAM or more and tested on 8 GB. The root filesystem must be ext4 with at least 10 GB free. The installer needs `/boot/grub` and plain block devices for the root and GRUB filesystems. It rejects LVM, RAID, and dm-crypt. A packed channel install may require more free space.
+
+Keep the provider console open to watch the reboot. The console is view-only on the new system because password login is disabled. Your existing SSH session will drop at reboot. The new system accepts SSH over Tailscale only. You can join Tailscale through interactive approval or a protected auth key file. If the old OS already runs Tailscale, plan access before stopping its daemon so the installer can enroll the new system separately.
 
 To check the base system:
 
@@ -24,11 +26,18 @@ On the VPS, in an SSH session with a terminal or in the provider console, run:
 curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | sudo bash
 ```
 
-The wizard asks for a name, time zone, admin SSH public keys, whether agents can use root, and the first T3 Code version. It then asks about an update channel, a backup location, and fleet membership. Skip the optional settings for a first install if you do not have them ready. Review the printed config and confirm before proceeding. The direct installer builds from the project's flake and uses the existing network configuration to prepare the trial boot.
+On minimal Debian as `root` without `sudo` or `curl`, run:
+
+```bash
+apt-get update && apt-get install -y curl
+curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | bash
+```
+
+The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, or the first T3 Code version, or to configure a signed update channel, backups, or a fleet. Enter `clear` at the version prompt to install the latest release. The direct installer builds from the project's flake and uses the existing network configuration to prepare the trial boot.
 
 Cloud-init usually puts your key in an existing user's `~/.ssh/authorized_keys`. The installer looks at the invoking sudo user's file, then at `/home/*/.ssh/authorized_keys` and `/root/.ssh/authorized_keys` if no keys were supplied explicitly. Auto-detection imports bare SSH public-key lines, skips blank lines, comments, malformed entries, and entries with options such as `command=` or `from=`, and deduplicates by key type and key data. This avoids turning a restricted cloud-init key into an unrestricted key. Check that every proposed key belongs on the new host. Use an explicit key list to control which keys are installed.
 
-The default is to stop before rebooting. Check that Tailscale enrollment succeeded before running `sudo reboot`. The enrollment happens on the old OS using the new system's Tailscale state. `--allow-unjoined` is for a console-only install.
+The installer stops before rebooting by default. Check that Tailscale enrollment succeeded before running `sudo reboot` (or `reboot` as root). Enrollment happens on the old OS using the new system's Tailscale state. Use `--allow-unjoined` only in a lab with separately provisioned access.
 
 ## Preview or automate
 
@@ -36,13 +45,13 @@ Download the script for non-interactive use. Install `python3` ahead of time if 
 
 ```bash
 curl -fsSLo install.sh https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh
-bash install.sh --yes --name vps-1 --timezone UTC \
+bash install.sh --yes --name "$SERVER_NAME" --timezone UTC \
   --ssh-key "$(cat "$SSH_PUBLIC_KEY_FILE")" --dry-run ./server.toml.preview
 sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-Set the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The same preview works for a restore bootstrap, but the real restore supplies its own config from the snapshot.
+Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The same preview works for a restore bootstrap, but the real restore supplies its own config from the snapshot.
 
 ## Flags
 
@@ -54,7 +63,7 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--timezone <zone>` | Sets the time zone, detected from the host if possible. Falls back to `UTC`. |
 | `--ssh-key <key>` | Adds a public key. Repeat for each key. An explicit list disables autodetection. |
 | `--agent-root` | Lets agents use `sudo` as root. Default is off. |
-| `--t3-first <version>` | Sets the initial T3 Code version, default `0.1.17`. An empty value skips the initial install. |
+| `--t3-first <version>` | Sets `agents.t3_first`. A version pins the first install. An empty value (`""`) installs the latest T3 Code release. T3 Code updates itself after that. |
 | `--channel <url>` | Sets the optional release channel URL (`https://`, `http://`, or `file://`). |
 | `--channel-key <key>` | Adds the channel's public Nix cache key to generated TOML. |
 | `--release-key <key>` | Saves the public Minisign verification key for direct installs with a channel. |
@@ -67,7 +76,7 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--flake <ref>` | Selects the source for direct builds. Default `github:thisisgm/senorvps/main`. |
 | `--tailscale-authkey-file <path>` | Reads an auth key from a file for unattended pre-reboot enrollment. |
 | `--tailscale-login-server <url>` | Uses a custom Tailscale control server for the join. |
-| `--allow-unjoined` | Allows the install to proceed without enrolling. Keep console access. |
+| `--allow-unjoined` | Skips Tailscale enrollment. For labs with separately provisioned access only. |
 | `--restore <repo>` | Restores the latest encrypted restic snapshot before booting. Cannot be combined with `--server-toml`. |
 | `--deadline <seconds>` | Sets the first trial's confirmation deadline. Default `900`. |
 | `--reboot` | Reboots after a successful install. |
@@ -105,13 +114,13 @@ The wrapper checks the digest before executing the packed script. That script ca
 
 ## Confirm the trial and open T3 Code
 
-1. After the first reboot, sign in as `admin` over Tailscale, using a new SSH connection. Run `sudo vps-confirm` before the first trial deadline.
-2. Run `sudo vps-join` to serve T3 Code over HTTPS with Tailscale Serve. On a console-only install, enroll first with `sudo vps-join --auth-key-file "$TAILSCALE_AUTHKEY_FILE"` or the interactive approval link. The command also accepts `--login-server`, `--hostname`, and `--no-serve`.
-3. Enable MagicDNS and HTTPS for the tailnet if needed. Open the printed HTTPS URL from a tailnet client and finish T3's pairing flow. The proxy points at T3's local port `3773`.
-4. Run `sudo vps-status`. Check boot confirmation, host health, Tailscale, T3 serving, and backup notices. Keep the console handy if the join or trial fails.
+1. After the first reboot, connect with `ssh admin@<tailscale-ip>`. Use the server's Tailscale IP from the [Machines page](https://login.tailscale.com/admin/machines). Run `sudo vps-confirm` before the trial deadline shown at login. It also sets up HTTPS for T3 Code when Tailscale is already connected.
+2. If prompted, enable [MagicDNS and HTTPS in Tailscale admin](https://login.tailscale.com/admin/dns), then run `sudo vps-join`. For a lab install with separate access, `sudo vps-join` also supports interactive approval or `--auth-key-file "$TAILSCALE_AUTHKEY_FILE"`, plus optional `--login-server`, `--hostname`, and `--no-serve`.
+3. Run `sudo vps-status` to check boot confirmation, health, and T3 Code readiness. The HTTPS proxy points to T3 Code on local port `3773`. Once ready, open the printed HTTPS URL from a tailnet client and run `sudo -u agent -H /home/agent/.local/bin/t3 pair` to pair a browser or app.
+4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines) to keep access beyond its expiry date.
 5. After confirming the new system and backing up anything you need from the old one, run `sudo vps-finish` to reclaim disk space. It deletes the old OS files. It prompts before cleanup, and requires `--yes` without a terminal.
 
-GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
+GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
 
 ## Add updates or backups later
 

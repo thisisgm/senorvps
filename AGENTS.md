@@ -1,6 +1,8 @@
 # Set up or manage SeñorVPS with a coding agent
 
-Use this playbook on the VPS the operator chose. Keep a provider console open through the first reboot. The [install guide](docs/install.md) covers the wizard, signed channel installs, recovery, and common checks.
+The operator needs a Tailscale account (the free tier works) and the Tailscale client on their computer or phone. Use a fresh Ubuntu or Debian VPS with at least 10 GB free on a plain ext4 root disk. We recommend 2 GB RAM or more and tested on 8 GB.
+
+Keep a provider console open to watch the first reboot. The console is view-only on the new system because password login is disabled. The [install guide](docs/install.md) covers the wizard, signed channel installs, recovery, and common checks.
 
 ## Check the host
 
@@ -11,17 +13,24 @@ Use this playbook on the VPS the operator chose. Keep a provider console open th
 
 ## Preview and install
 
+The interactive wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional. On minimal Debian as `root` without `sudo` or `curl`, install `curl` and run the wizard directly:
+
+```bash
+apt-get update && apt-get install -y curl
+curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | bash
+```
+
 Download the installer to the target. For reproducible installs, pin the download and the `--flake` ref to a trusted commit.
 
 ```bash
 curl -fsSLo install.sh https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh
-bash install.sh --yes --name vps-1 --timezone UTC \
+bash install.sh --yes --name "$SERVER_NAME" --timezone UTC \
   --ssh-key "$(cat "$SSH_PUBLIC_KEY_FILE")" \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" \
   --dry-run ./server.toml.preview
 ```
 
-Set `SSH_PUBLIC_KEY_FILE` and `TAILSCALE_AUTHKEY_FILE` to actual file paths first. Only the public SSH key is read into an argument. Repeat `--ssh-key` for additional public keys. If requested, add `--backup-to "$BACKUP_REPO"` with a credential-free restic location, and `--fleet-slot 1 --fleet-peers vps-2,vps-3` for a fleet. Inspect the generated file and check every key before changing the system disk. The dry run writes only its output file and temporary files, and does not test the auth key, flake build, or disk layout.
+Set `SERVER_NAME` to the chosen name and `SSH_PUBLIC_KEY_FILE` and `TAILSCALE_AUTHKEY_FILE` to their file paths first. Only the public SSH key is read into an argument. Repeat `--ssh-key` for additional public keys. If requested, add `--backup-to "$BACKUP_REPO"` with a credential-free restic location, and `--fleet-slot 1 --fleet-peers "$FLEET_PEERS"` for a fleet. Inspect the generated file and check every key before changing the system disk. The dry run writes only its output file and temporary files, and does not test the auth key, flake build, or disk layout.
 
 Use the reviewed file for the actual install. Flags that generate TOML are bypassed when you supply `--server-toml`.
 
@@ -30,7 +39,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the host in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only when the provider console is your way back in.
+If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install.
 
 ## server.toml rules
 
@@ -42,7 +51,7 @@ Use only the settings below. Types and defaults come from [os/options.nix](os/op
 | `timezone` | Time zone name such as `UTC` or `Europe/Berlin`. Default `UTC` in the schema; the wizard tries the existing zone first. |
 | `admin.ssh_keys` | Required nonempty array of single-line SSH public keys. The same keys can log in as `admin` and `agent`. |
 | `agents.root` | Boolean, default `false`. Set `true` only when the operator wants agent-wide root access. |
-| `agents.t3_first` | String. Use a version such as `0.1.17` (wizard default) or `""` (schema default) to skip the initial T3 install. |
+| `agents.t3_first` | String. The schema default `""` installs the latest T3 Code release. A version pins the first install. T3 Code updates itself after that. |
 | `updates.window` | systemd calendar string, default `"04:00"`. |
 | `updates.channel` | HTTP, HTTPS, or file URL, or `""` (default) to leave the channel off. A channel needs public cache keys and a separate Minisign public key. |
 | `updates.keys` | Array of single-line Nix cache public keys, default `[]`. At least one is required with a channel. |
@@ -60,9 +69,9 @@ Only **public** SSH and signing keys belong in config. Never put passwords, toke
 
 ## After reboot
 
-1. Open a new `admin` SSH session over Tailscale. Run `sudo vps-confirm` before the first trial deadline. Later update trials confirm themselves after a health check.
-2. Run `sudo vps-join` and open the HTTPS URL it prints from the tailnet. Enable MagicDNS and HTTPS on the tailnet if needed.
-3. Run `sudo vps-status` and verify the release, boot state, health, Tailscale, and any action notices. Verify T3 Code from the operator's client.
+1. Connect with `ssh admin@<tailscale-ip>`. Run `sudo vps-confirm` before the first trial deadline. It also sets up HTTPS for T3 Code when Tailscale is already connected. Later update trials confirm themselves after a health check.
+2. If prompted, enable MagicDNS and HTTPS on the tailnet, then run `sudo vps-join`. Run `sudo vps-status` to verify boot confirmation, health, and T3 Code readiness. Once ready, open the HTTPS URL from the tailnet and run `sudo -u agent -H /home/agent/.local/bin/t3 pair` to pair a browser or app.
+3. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines).
 4. Reclaim the old OS with `sudo vps-finish` only when the operator authorizes deleting it. For an authorized unattended cleanup use `sudo vps-finish --yes`.
 5. If backups are configured, run `sudo vps-backup` or wait for the first successful run. Store `backup-key` and any remote storage credentials securely off the host, then run `sudo vps-ack-backup-key`.
 

@@ -65,6 +65,33 @@ let
     };
   sh = name: shWith name [ ];
   say = ''say(){ echo "$*"; echo "$(date -Is) $*" >> /persist/vps/history; }'';
+  installTrial = "grep -qE '(^| )vps\\.trial=install( |$)' /proc/cmdline";
+  trialNotice = sh "vps-trial-notice" ''
+    if ${installTrial} && [ ! -e /run/vps-confirmed ]; then
+      deadline=$(sed -nE 's/(^|.* )vps\.deadline=([0-9]+)( .*|$)/\2/p' /proc/cmdline)
+      read -r uptime _ < /proc/uptime
+      remaining=$(( 10#''${deadline:-900} - ''${uptime%%.*} ))
+      [ "$remaining" -ge 0 ] || remaining=0
+      printf 'ACTION: Unconfirmed trial boot (~%dm %ds left). Run: sudo vps-confirm (otherwise this server returns to the old OS).\n' \
+        "$(( remaining / 60 ))" "$(( remaining % 60 ))"
+    fi
+  '';
+  t3Proxy = "http://127.0.0.1:3773";
+  t3ServeCheck = ''
+    t3_is_served() {
+      [ -n "$1" ] || return 1
+      timeout 10 tailscale serve status --json 2>/dev/null |
+        jq -e --arg endpoint "$1:443" --arg proxy ${lib.escapeShellArg t3Proxy} '
+          .TCP["443"].HTTPS == true and
+          ((.Web[$endpoint].Handlers["/"].Proxy // "") | rtrimstr("/") == $proxy)
+        ' >/dev/null 2>&1
+    }
+  '';
+  t3ReadyCheck = ''
+    t3_is_ready() {
+      curl -fsS -m 2 -o /dev/null ${t3Proxy}/.well-known/t3/environment 2>/dev/null
+    }
+  '';
   recordIncident = ''
     record_incident() {
       (
@@ -146,32 +173,6 @@ let
       [ "$(date +%s)" -ge "$end" ] && { echo "missing:$bad"; exit 1; }; sleep 3
     done'';
 
-  confirm = shWith "vps-confirm" [ vpsBoot ] ''
-    ${say}
-    backup_to=${lib.escapeShellArg settings.backup.to}
-    B=/persist/vps/boot; sys=$(readlink -f $B/trial)
-    booted=$(readlink -f /run/booted-system)
-    current=$(readlink -f /run/current-system)
-    if [ "$booted" != "$sys" ] || [ "$current" != "$sys" ]; then echo "running system is not the trial system: stop" >&2; exit 1; fi
-    old=$(readlink -f $B/current || true)
-    if [ -e "$old/init" ] && [ "$old" != "$sys" ]; then ln -sfn "$old" $B/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous; fi
-    nix-env -p /nix/var/nix/profiles/system --set "$sys"; vps-boot "$sys" current
-    if [ -e /persist/vps/update/toml.new ]; then mv /persist/vps/update/toml.new /persist/vps/update/toml; fi
-    . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1; sync; touch /run/vps-confirmed
-    mkdir -p /persist/vps/update; echo -n > /persist/vps/update/broken-before
-    say "version $(cat /etc/vps/release) confirmed"
-    if grep -q 'vps.trial=install' /proc/cmdline; then
-      echo "Next steps:"
-      if [ ! -e /persist/vps/tailscale-joined ] || ! timeout 10 tailscale serve status 2>/dev/null | grep -Fq 3773; then
-        echo "  - Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
-      fi
-      echo "  - Remove the old OS disk contents once confirmed: sudo vps-finish"
-      if [ -n "$backup_to" ]; then
-        echo "  - After the first backup, save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
-      fi
-      echo "  - Check status and notices: sudo vps-status"
-    fi'';
-
   checkNotices = sh "vps-check-notices" ''
     ${say}
     backup_to=${lib.escapeShellArg settings.backup.to}
@@ -229,6 +230,8 @@ let
 
   join = shWith "vps-join" [ checkNotices ] ''
     ${say}
+    ${t3ServeCheck}
+    ${t3ReadyCheck}
     usage() {
       echo "Usage: sudo vps-join [--auth-key-file <path>] [--login-server <url>] [--hostname <name>] [--no-serve]"
     }
@@ -237,18 +240,19 @@ let
     login_server=
     hostname_name=${lib.escapeShellArg settings.name}
     hostname_explicit=0
+    up_explicit=0
     hostname_file=/persist/vps/tailscale-hostname
     serve=1
     while [ $# -gt 0 ]; do
       case $1 in
         --auth-key-file)
           [ $# -ge 2 ] || { echo "--auth-key-file needs a value" >&2; exit 1; }
-          auth_key=$2; shift 2 ;;
-        --auth-key-file=*) auth_key=''${1#*=}; shift ;;
+          auth_key=$2; up_explicit=1; shift 2 ;;
+        --auth-key-file=*) auth_key=''${1#*=}; up_explicit=1; shift ;;
         --login-server)
           [ $# -ge 2 ] || { echo "--login-server needs a value" >&2; exit 1; }
-          login_server=$2; shift 2 ;;
-        --login-server=*) login_server=''${1#*=}; shift ;;
+          login_server=$2; up_explicit=1; shift 2 ;;
+        --login-server=*) login_server=''${1#*=}; up_explicit=1; shift ;;
         --hostname)
           [ $# -ge 2 ] || { echo "--hostname needs a value" >&2; exit 1; }
           hostname_name=$2; hostname_explicit=1; shift 2 ;;
@@ -276,10 +280,13 @@ let
     fi
     systemctl start tailscaled.service
     systemctl is-active -q tailscaled.service || { echo "tailscaled.service is not active: stop" >&2; exit 1; }
-    up_args=(up --hostname="$hostname_name")
-    if [ -n "$auth_key" ]; then up_args+=(--auth-key="file:$auth_key"); fi
-    if [ -n "$login_server" ]; then up_args+=(--login-server="$login_server"); fi
-    tailscale "''${up_args[@]}"
+    if [ "$up_explicit" = 1 ] || [ "$hostname_explicit" = 1 ] ||
+      ! timeout 10 tailscale status --json 2>/dev/null | jq -e '.BackendState == "Running"' >/dev/null 2>&1; then
+      up_args=(up --hostname="$hostname_name")
+      if [ -n "$auth_key" ]; then up_args+=(--auth-key="file:$auth_key"); fi
+      if [ -n "$login_server" ]; then up_args+=(--login-server="$login_server"); fi
+      tailscale "''${up_args[@]}"
+    fi
     mkdir -p /persist/vps
     if [ "$hostname_explicit" = 1 ]; then
       printf '%s\n' "$hostname_name" > "$hostname_file"
@@ -287,24 +294,71 @@ let
     fi
     touch /persist/vps/tailscale-joined
     say "joined Tailscale"
+    vps-check-notices || true
     if [ "$serve" = 1 ]; then
-      served=0
-      if timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:3773; then
-        served=1
+      serve_timeout=(30)
+      if [ -t 0 ]; then serve_timeout=(--foreground 300); fi
+      if ! timeout "''${serve_timeout[@]}" tailscale serve --bg ${t3Proxy}; then
+        echo "Enable HTTPS and MagicDNS in Tailscale admin, then re-run: sudo vps-join" >&2
+        exit 1
+      fi
+      dns=$(timeout 10 tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
+      if ! t3_is_served "$dns"; then
+        echo "Tailscale Serve did not configure the T3 Code HTTPS proxy." >&2
+        echo "Enable HTTPS and MagicDNS in Tailscale admin, then re-run: sudo vps-join" >&2
+        exit 1
+      fi
+      if t3_is_ready; then
+        echo "T3 Code: ready at https://$dns"
+        echo "Pair a browser or app: sudo -u agent -H /home/agent/.local/bin/t3 pair"
       else
-        echo "warning: Tailscale Serve over HTTPS is not enabled for this tailnet." >&2
-        echo "Enable HTTPS in the Tailscale admin console (https://login.tailscale.com/admin/dns), then run: sudo tailscale serve --bg --https=443 http://127.0.0.1:3773" >&2
+        echo "T3 Code: starting on first boot (HTTPS proxy is ready at https://$dns; check sudo vps-status in a minute, then run: sudo -u agent -H /home/agent/.local/bin/t3 pair)"
       fi
-      if [ "$served" = 1 ]; then
-        dns=$(timeout 10 tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
-        if [ -n "$dns" ]; then
-          echo "T3 Code is available at: https://$dns"
-        else
-          echo "warning: no Tailscale DNS name yet; enable MagicDNS in the Tailscale admin console (https://login.tailscale.com/admin/dns)" >&2
+    fi'';
+
+  confirm =
+    shWith "vps-confirm"
+      [
+        vpsBoot
+        checkNotices
+        join
+      ]
+      ''
+        ${say}
+        ${t3ServeCheck}
+        [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo vps-confirm)" >&2; exit 1; }
+        backup_to=${lib.escapeShellArg settings.backup.to}
+        B=/persist/vps/boot; sys=$(readlink -f $B/trial)
+        booted=$(readlink -f /run/booted-system)
+        current=$(readlink -f /run/current-system)
+        if [ "$booted" != "$sys" ] || [ "$current" != "$sys" ]; then echo "running system is not the trial system: stop" >&2; exit 1; fi
+        old=$(readlink -f $B/current || true)
+        if [ -e "$old/init" ] && [ "$old" != "$sys" ]; then ln -sfn "$old" $B/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous; fi
+        nix-env -p /nix/var/nix/profiles/system --set "$sys"; vps-boot "$sys" current
+        if [ -e /persist/vps/update/toml.new ]; then mv /persist/vps/update/toml.new /persist/vps/update/toml; fi
+        . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1; sync; touch /run/vps-confirmed
+        mkdir -p /persist/vps/update; echo -n > /persist/vps/update/broken-before
+        say "version $(cat /etc/vps/release) confirmed"
+        vps-check-notices || true
+        if ${installTrial}; then
+          echo "Disable Tailscale key expiry so you are not locked out after 180 days: https://login.tailscale.com/admin/machines"
+          ts_json=$(timeout 10 tailscale status --json 2>/dev/null || true)
+          if printf '%s\n' "$ts_json" | jq -e '.BackendState == "Running"' >/dev/null 2>&1; then
+            dns=$(printf '%s\n' "$ts_json" | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+            if ! t3_is_served "$dns"; then
+              vps-join || echo "Trial is confirmed. Enable HTTPS on your tailnet, then run: sudo vps-join"
+            fi
+          else
+            echo "Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
+          fi
+          echo "Next steps:"
+          echo "  - Remove the old OS disk contents once confirmed: sudo vps-finish"
+          if [ -n "$backup_to" ]; then
+            echo "  - After the first backup, save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+          fi
+          echo "  - Check status and notices: sudo vps-status"
         fi
-      fi
-    fi
-    vps-check-notices || true'';
+      '';
 
   finish = sh "vps-finish" ''
     ${say}
@@ -359,6 +413,7 @@ let
 
   ackBackupKey = shWith "vps-ack-backup-key" [ checkNotices ] ''
     ${say}
+    [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo vps-ack-backup-key)" >&2; exit 1; }
     key=/persist/vps/secrets/backup-key
     acked=/persist/vps/secrets/backup-key-acked
     [ -s "$key" ] || { echo "$key is missing or empty: stop" >&2; exit 1; }
@@ -370,10 +425,12 @@ let
     mv -f -- "$tmp" "$acked"
     trap - EXIT
     say "backup key acknowledged off-box"
-    vps-check-notices || true
-    echo "backup key acknowledged; you can remove the pending notice."'';
+    vps-check-notices
+    echo "backup key acknowledged; pending notice cleared."'';
 
   status = shWith "vps-status" [ checkNotices health ] ''
+    ${t3ServeCheck}
+    ${t3ReadyCheck}
     backup_to=${lib.escapeShellArg settings.backup.to}
     if [ "$(id -u)" -eq 0 ]; then vps-check-notices || true; fi
     echo "SenorVPS status"
@@ -392,6 +449,7 @@ let
       if grub-editenv "$GRUBDIR/grubenv" list 2>/dev/null | grep -qx vps_default=1 && ! grep -q vps.trial /proc/cmdline; then confirmed=yes; fi
     fi
     echo "boot: confirmed=$confirmed trial=''${trial:-none}"
+    /etc/vps/trial-notice
     echo "health: $(vps-health 5 2>&1 || true)"
     if [ -r /etc/vps/fleet.json ]; then
       fleet_name=$(jq -r '.name // empty' /etc/vps/fleet.json 2>/dev/null || true)
@@ -414,26 +472,31 @@ let
       fi
       echo "fleet: $fleet_summary"
     fi
+    ts_dns=
     if [ -e /persist/vps/tailscale-joined ]; then
       ts_json=$(timeout 10 tailscale status --json 2>/dev/null || true)
       if [ -n "$ts_json" ]; then
         ts_state=$(printf '%s\n' "$ts_json" | jq -r '.BackendState // "unknown"' || echo unknown)
         ts_ip=$(printf '%s\n' "$ts_json" | jq -r '.Self.TailscaleIPs[0] // empty' || true)
         ts_dns=$(printf '%s\n' "$ts_json" | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
-        ts_exp=$(printf '%s\n' "$ts_json" | jq -r '.Self.KeyExpiry // empty' || true)
+        ts_exp=$(printf '%s\n' "$ts_json" | jq -r '.Self.KeyExpiry // empty' || echo unknown)
+        case $ts_exp in ""|null|0001-01-01*) ts_exp=disabled ;; esac
         echo "tailscale: $ts_state''${ts_ip:+ ($ts_ip)}"
-        echo "tailscale key expiry: ''${ts_exp:-unknown}"
-        serve_json=$(timeout 10 tailscale serve status --json 2>/dev/null || true)
-        if [ -n "$serve_json" ] && printf '%s\n' "$serve_json" | jq -e '(.TCP["443"] != null) or ((.Web // {}) | length > 0)' >/dev/null 2>&1; then
-          if [ -n "$ts_dns" ]; then echo "T3 Code: https://$ts_dns"; else echo "T3 Code: Tailscale Serve on port 443"; fi
-        else
-          echo "T3 Code: not served (run: sudo vps-join)"
-        fi
+        echo "tailscale key expiry: $ts_exp"
       else
         echo "tailscale: status unavailable"
       fi
     else
       echo "tailscale: not joined (run: sudo vps-join)"
+    fi
+    if t3_is_served "$ts_dns"; then
+      if t3_is_ready; then
+        echo "T3 Code: https://$ts_dns (ready)"
+      else
+        echo "T3 Code: https://$ts_dns (starting)"
+      fi
+    else
+      echo "T3 Code: not served (run: sudo vps-join)"
     fi
     if [ -n "$backup_to" ]; then
       if [ -s /persist/vps/secrets/backup-key ]; then
@@ -999,6 +1062,7 @@ in
     pkgs.restic
     pkgs.grub2
   ];
+  environment.etc."vps/trial-notice".source = lib.getExe trialNotice;
   environment.etc."vps/fleet.json".text = builtins.toJSON {
     name = settings.name;
     slot = settings.fleet.slot;

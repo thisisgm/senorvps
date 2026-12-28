@@ -81,7 +81,7 @@ in
     agents.root = optional types.bool false "Whether agents may use sudo as root.";
     agents.t3_first =
       optional (types.strMatching "^$|^[0-9]+\\.[0-9]+\\.[0-9]+([.-][a-zA-Z0-9]+)*$") ""
-        "Version of T3 Code to install first. It updates itself after that.";
+        "Initial T3 Code version to install, or \"\" for the latest release. It updates itself after that.";
     updates.window =
       optional types.singleLineStr "04:00"
         "When updates may be installed, as a systemd calendar time.";

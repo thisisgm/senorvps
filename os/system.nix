@@ -285,6 +285,9 @@ in
       *i*) ;;
       *) return 0 ;;
     esac
+    if [ "$(id -un)" = admin ]; then
+      /etc/vps/trial-notice
+    fi
     if [ "$(id -u)" -eq 1000 ]; then return 0; fi
     case " $(id -Gn 2>/dev/null) " in
       *" wheel "*) ;;

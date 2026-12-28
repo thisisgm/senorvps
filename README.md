@@ -17,19 +17,27 @@
 
 ## Install
 
+You need a Tailscale account (the free tier works) and the Tailscale client on your computer or phone. Use a fresh Ubuntu or Debian VPS (`x86_64` or ARM64) with at least 10 GB free on a plain ext4 root disk and a [supported GRUB layout](docs/install.md#before-you-start). We recommend 2 GB RAM or more and tested on 8 GB.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | sudo bash
 ```
 
-Turn a fresh Ubuntu or Debian VPS from any provider (`x86_64` or `arm64`) into a NixOS host for T3 Code. The script asks for your server name, SSH keys, and optional backup or fleet settings, closes public service ports after setup (SSH and HTTPS over Tailscale only), and takes care of memory, disk, and any updates and backups you enable.
+On minimal Debian as `root`, run `apt-get update && apt-get install -y curl`, then use `| bash` in the command above.
 
-- **One interactive command.** Works on fresh Ubuntu or Debian on Hetzner, DigitalOcean, Vultr, Linode, AWS, or bare metal, with a [supported disk layout](docs/install.md#before-you-start).
-- **Tailscale-only access.** SSH and T3 Code HTTPS stay on the tailnet (`sudo vps-join`), and agents run without root by default.
+The wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional. For `agents.t3_first`, `""` installs the latest T3 Code release and a version pins the first install.
+
+1. Check that the server has joined your tailnet, reboot, and connect with `ssh admin@<tailscale-ip>`.
+2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install.
+3. If prompted, enable HTTPS and MagicDNS, then run `sudo vps-join`. Check `sudo vps-status` and, once T3 Code is ready, run `sudo -u agent -H /home/agent/.local/bin/t3 pair` to pair a browser or app.
+4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines).
+
+- **Tailscale-only access.** SSH and T3 Code HTTPS stay on the tailnet, and agents run without root by default.
 - **Automatic memory and disk management.** `zswap`, a dynamic swapfile, `systemd-oomd` with `MemoryLow=512M` for T3 Code, Nix GC, T3 SQLite compaction, and cache and log cleanup.
 - **Ordinary Linux for agents.** Isolated `/usr`, `/opt`, `/srv`, and `/var/www`, Ubuntu-table `apt`, rootless Podman, headless Chrome, Playwright, and virtual screens.
 - **Faster CLI tools.** Blood `diff` (30.5x), `wc` (24.6x), `sort` (7.8x), `jq` (2.6x), and `fd` (2.5x) in tests, plus static `cc-front` and optional PGO GCC.
 - **Fewer tokens and live crash alerts.** In tests, `senormcp` cut shell calls by 60% and estimated tokens by 46%, with 0 environment probes. It flags OOM kills, failed units, low disk, and rollbacks.
-- **Secrets stay out of git and model context.** `secretspec 0.22.0` works with T3 Code's masked `request_secret` flow.
+- **Secrets stay out of Git.** `secretspec 0.22.0` works with T3 Code's masked `request_secret` flow.
 - **Automatic recovery.** Signed daily live updates preserve active T3 runs, bad SSH switches and boots roll back, restic backups run nightly when configured, and fleet health helps place new work.
 
 ## Architecture
@@ -58,12 +66,11 @@ All 10 live tests recovered as expected, including corrupt signatures, bad `serv
 
 ## Multi-server fleet
 
-Give each host a slot from 1 to 6 to stagger maintenance, then use `fleet_status` to pick a host for new work. See the [fleet guide](docs/fleet.md).
+Give each server a slot from 1 to 6 to stagger maintenance and list its peers in `fleet.peers`. Use `fleet_status` to pick a server for new work. See the [fleet guide](docs/fleet.md).
 
 ```toml
 [fleet]
 slot = 1
-peers = ["vps-2", "vps-3"]
 health_port = 9108
 # Use slots 2 and 3 on the peers, up to slot 6.
 ```
