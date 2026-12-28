@@ -7,7 +7,7 @@
 - Services run as your own user and start again after a restart of the server. PostgreSQL, Redis, MariaDB and nginx start when you install them.
 - Work that must outlive this chat, such as a long build or a dev server: `systemd-run --user -d --unit=<name> --expand-environment=no <command>`. T3 Code can restart at night to update, and stops everything else that you started.
 - Docker commands work (they use Podman).
-- To open, test or screenshot a web page, use `agent-browser` (`agent-browser skills get core` explains it) or Playwright with `channel: "chrome"`. Use the desktop tools for a login, or if your user wants to watch. Call `screen_info` first.
+- To open, test or screenshot a web page, use `agent-browser` (`open <url>`, `get title`, `screenshot <path>`, `snapshot`, `close`) or Playwright with `channel: "chrome"`. Use the desktop tools for a login, or if your user wants to watch. Call `screen_info` first.
 - At the login page of a website, ask your user to sign in on your screen, not in chat.
 - Other agents share this server. Before a large build or delegating work, check `free -h`, `nproc`, and `fleet_status` (multi-node `[fleet]` headroom and drain awareness).
 - Ports that you open are reachable from the user's tailnet, not from the internet.

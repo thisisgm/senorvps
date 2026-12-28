@@ -8,7 +8,7 @@ description: Headless browser automation with agent-browser or Playwright and in
 - Use T3's `preview_*` tools to inspect a running app in T3's live preview panel, `agent-browser` or Playwright (`channel: "chrome"`) for headless CLI automation or testing, and `desktop` MCP (`screen_info` first) for real sign-in screens.
 
 ## Headless web work
-- Use `agent-browser` for browsing, form filling, page reads, and screenshots. Run `agent-browser skills get core` for its workflow and selectors.
+- Use `agent-browser` for browsing, form filling, page reads, and screenshots. Core workflow: `agent-browser open <url>`, `agent-browser get title`, `agent-browser snapshot -i`, `agent-browser click/fill`, `agent-browser screenshot <path>`, `agent-browser close`. Use `agent-browser --help` only if an uncommon subcommand is needed.
 - Use Playwright with Chromium when a script is already written for it. Set `channel: "chrome"`; the browser binary is installed.
 - Prefer headless browser tools for pages that need no human login.
 
