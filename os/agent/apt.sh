@@ -197,7 +197,7 @@ ready() { local p kind; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] && return;
 if [ "$cmd" = install ] && [ ${#names[@]} -gt 0 ]; then
   for p in "${names[@]}"; do ready "$p" || { p=""; break; }; done; [ -z "$p" ] || exit 0
 fi
-exec 9>"$STATE/lock"; case $cmd in install | reinstall | remove | purge | upgrade | full-upgrade | dist-upgrade | nixstead-refresh) flock 9 ;; esac
+exec 9>"$STATE/lock"; case $cmd in install | reinstall | remove | purge | upgrade | full-upgrade | dist-upgrade | senorvps-refresh) flock 9 ;; esac
 case $cmd in
   install | reinstall)
     # Like apt: an unknown name stops everything before any change
@@ -206,7 +206,7 @@ case $cmd in
     download_all "${names[@]}"
     for p in "${names[@]}"; do case $p in ./* | /*) dpkg_main -i "$p" ;; *) install_one "$p" ;; esac || exit 100; done ;;
   remove | purge) for p in "${names[@]}"; do remove_one "$p"; done ;;
-  upgrade | full-upgrade | dist-upgrade | nixstead-refresh) refresh ;;
+  upgrade | full-upgrade | dist-upgrade | senorvps-refresh) refresh ;;
   search) grep -iP "^[^\t]*\Q${names[0]:-}\E" "$TABLE" | cut -f1 | head -n 60 ;;
   show | policy | madison) for p in "${names[@]}"; do [ -n "$(row "$p")" ] || { fail "No packages found"; exit 100; }; printf 'Package: %s\nInstalled: %s\n' "$p" "$(is_installed "$p" && echo yes || echo no)"; done ;;
   list) installed ;;

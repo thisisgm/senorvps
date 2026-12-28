@@ -1,4 +1,4 @@
-# Nixstead (working name)
+# SeñorVPS
 
 One declared Nix system for a rented server that runs T3 Code. The agents on it see an ordinary Linux machine.
 

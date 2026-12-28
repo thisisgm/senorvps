@@ -169,7 +169,7 @@ let
       [ ! -L "$l" ] || [ -e "$l" ] || { missing=1; break; }
     done
     [ "''${missing:-0}" = 1 ] || exit 0
-    /run/current-system/agent/bin/apt nixstead-refresh; systemctl --user reset-failed
+    /run/current-system/agent/bin/apt senorvps-refresh; systemctl --user reset-failed
     # Services that the agent enabled failed at the start of the session, when their programs were not here yet
     for u in ~/.config/systemd/user/{default,multi-user}.target.wants/*; do [ ! -L "$u" ] || systemctl --user --no-block start "''${u##*/}" || true; done'';
   t3Setup = pkgs.writeShellScript "agent-t3" ''

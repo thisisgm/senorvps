@@ -1,7 +1,7 @@
 # Starts a copy of the system and checks what agents and people rely on. Runs in `nix flake check`, also where virtual machines are not possible.
 { self, pkgs }:
 pkgs.testers.runNixOSTest {
-  name = "nixstead";
+  name = "senorvps";
   node.pkgsReadOnly = false;
   containers.server = {
     imports = [

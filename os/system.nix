@@ -13,8 +13,8 @@ in
   imports = [ "${modulesPath}/profiles/qemu-guest.nix" ];
   system.stateVersion = "26.11";
   system.nixos.label = "r${release.version}";
-  system.nixos.distroId = "nixstead";
-  system.nixos.distroName = "Nixstead";
+  system.nixos.distroId = "senorvps";
+  system.nixos.distroName = "SenorVPS";
   system.nixos.extraOSReleaseArgs.ID_LIKE = "debian";
   documentation.nixos.enable = false;
   documentation.info.enable = false;

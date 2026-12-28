@@ -1,5 +1,5 @@
 #!/bin/bash
-# runs in nixstead-nix: release.sh <version> <break> <urgent> [kernel]  -> signed release in /s/pub/channel
+# runs in senorvps-nix: release.sh <version> <break> <urgent> [kernel]  -> signed release in /s/pub/channel
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes"
 v=$1 b=$2 u=$3 k=${4:-latest}

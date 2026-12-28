@@ -2,7 +2,7 @@
 # publish.sh <version>: make this release the newest one
 set -eu
 v=${1:?usage: publish.sh <version>}
-cd "$HOME/nixstead-vm"
+cd "$HOME/senorvps-vm"
 if [ ! -f "rel/$v.json" ] || [ ! -r "rel/$v.json" ]; then
   echo "release file missing or unreadable: rel/$v.json" >&2
   exit 1

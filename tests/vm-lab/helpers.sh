@@ -1,5 +1,5 @@
 #!/bin/sh
-# runs in nixstead-nix: release server, backup server, private network (headscale) and a "laptop" on it
+# runs in senorvps-nix: release server, backup server, private network (headscale) and a "laptop" on it
 export NIX_CONFIG="experimental-features = nix-command flakes"; mkdir -p /hs /ts /s/backup /opt
 b(){ nix build --no-link --print-out-paths nixpkgs#$1 2>/dev/null | head -1; }
 ln -sfn "$(b restic-rest-server)" /opt/rest; ln -sfn "$(b headscale)" /opt/hs; ln -sfn "$(b tailscale)" /opt/ts; ln -sfn "$(b python3)" /opt/py; ln -sfn "$(b miniserve)" /opt/web

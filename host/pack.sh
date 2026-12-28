@@ -1,5 +1,5 @@
 #!/bin/bash
-# runs in nixstead-nix: first-install download made from release 1
+# runs in senorvps-nix: first-install download made from release 1
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes"
 sys=$(readlink -f "/nix/var/nix/gcroots/rel${1:-1}")

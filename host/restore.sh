@@ -19,7 +19,7 @@ chmod 600 "$pwf"
 printf '%s\n' "$pw" > "$pwf"
 sys=$(cat /nix/first-system); export PATH="$sys/sw/bin:$PATH" RESTIC_REPOSITORY=$repo RESTIC_PASSWORD_FILE=$pwf
 unset RESTIC_PASSWORD
-t0=$(date +%s); mkdir -p /nixos/restore; touch /nixos/restore/.nixstead-restore; restic restore latest -q --target /nixos/restore
+t0=$(date +%s); mkdir -p /nixos/restore; touch /nixos/restore/.senorvps-restore; restic restore latest -q --target /nixos/restore
 for d in home var/cron var/lib/vps; do [ -d /nixos/restore/$d ] && mkdir -p /nixos/$d && cp -alf -T /nixos/restore/$d /nixos/$d; done   # hard links: no second copy on the disk
 cp /nixos/restore/persist/vps/server.toml /nixos/vps/server.toml
 # Databases: use the consistent copies, not the files caught in the middle of writing
@@ -57,7 +57,7 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
   done < "$c/index"
 fi
 mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$pw" > /nixos/vps/secrets/backup-key)
-if [ -f /nixos/restore/.nixstead-restore ]; then rm -rf /nixos/restore; fi
+if [ -f /nixos/restore/.senorvps-restore ]; then rm -rf /nixos/restore; fi
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"
 if [ "$db_failed" -ne 0 ]; then

@@ -1,5 +1,5 @@
 {
-  description = "Nixstead: a declared server for coding agents";
+  description = "SenorVPS: a declared server for coding agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";

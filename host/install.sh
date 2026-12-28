@@ -23,11 +23,11 @@ need=@NEED_GB@   # pack.sh fills in the four @...@ values
 command -v zstd >/dev/null || { apt-get update -qq; apt-get install -y -qq zstd >/dev/null; }
 if [ -e /nix/unpacked ]; then step "system already here"; else step "download system"
   # Unpack beside its final place while the checksum is made. Nothing from it runs before the checksum is right.
-  rm -rf /nixstead.part; mkdir /nixstead.part
-  got=$(curl -fsS $pub/system.tar.zst | tee >(tar -C /nixstead.part --zstd -xf - >&2 && echo 0 > /nixstead.part/tar-result || echo 1 > /nixstead.part/tar-result) | sha256sum | cut -d' ' -f1) || true   # a failed download fails the check below
-  for _ in $(seq 600); do [ -s /nixstead.part/tar-result ] && break; sleep 1; done
-  if [ "$got" != "@SYSTEM_SHA256@" ] || [ "$(cat /nixstead.part/tar-result)" != 0 ]; then rm -rf /nixstead.part; echo "download is damaged or not ours: stop, nothing changed"; exit 1; fi
-  touch /nixstead.part/nix/unpacked; mv /nixstead.part/nix /nix; rm -rf /nixstead.part; fi
+  rm -rf /senorvps.part; mkdir /senorvps.part
+  got=$(curl -fsS $pub/system.tar.zst | tee >(tar -C /senorvps.part --zstd -xf - >&2 && echo 0 > /senorvps.part/tar-result || echo 1 > /senorvps.part/tar-result) | sha256sum | cut -d' ' -f1) || true   # a failed download fails the check below
+  for _ in $(seq 600); do [ -s /senorvps.part/tar-result ] && break; sleep 1; done
+  if [ "$got" != "@SYSTEM_SHA256@" ] || [ "$(cat /senorvps.part/tar-result)" != 0 ]; then rm -rf /senorvps.part; echo "download is damaged or not ours: stop, nothing changed"; exit 1; fi
+  touch /senorvps.part/nix/unpacked; mv /senorvps.part/nix /nix; rm -rf /senorvps.part; fi
 sys=$(cat /nix/first-system); step "unpacked $(basename "$sys")"
 "$sys/sw/bin/nix-store" --load-db < /nix/registration
 mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots; ln -sfn "$sys" /nix/var/nix/profiles/system-1-link; ln -sfn system-1-link /nix/var/nix/profiles/system
