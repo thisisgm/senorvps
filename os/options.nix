@@ -85,8 +85,12 @@ in
     updates.window =
       optional types.singleLineStr "04:00"
         "When updates may be installed, as a systemd calendar time.";
-    updates.channel = option (types.strMatching "(https?|file)://[^[:space:]'\"]+") "Address of the signed releases.";
-    updates.keys = option (types.nonEmptyListOf types.singleLineStr) "Public keys that releases must be signed with.";
+    updates.channel =
+      optional (types.strMatching "^$|(https?|file)://[^[:space:]'\"]+") ""
+        "Address of the signed releases, or empty to skip automatic updates.";
+    updates.keys =
+      optional (types.listOf types.singleLineStr) [ ]
+        "Public keys that releases must be signed with.";
     updates.max_defer_days =
       optional types.ints.positive 7
         "Maximum days a reboot or T3 restart waits for active agents to go idle.";
@@ -99,7 +103,9 @@ in
     backup.at =
       optional types.singleLineStr "03:30"
         "When the daily backup runs, as a systemd calendar time.";
-    backup.to = option types.singleLineStr "Restic repository. Passwords and cloud keys belong in /persist/vps/secrets/backup.env, never here.";
+    backup.to =
+      optional types.singleLineStr ""
+        "Restic repository, or empty to skip automatic backups. Passwords and cloud keys belong in /persist/vps/secrets/backup.env, never here.";
     maintenance.t3_compact_at =
       optional types.singleLineStr "Sun 04:30"
         "When weekly T3 database compaction and cache cleanup runs, as a systemd calendar time.";
@@ -140,6 +146,10 @@ in
     {
       assertion = builtins.match ".*://[^/@]*:[^/@]*@.*" config.vps.backup.to == null;
       message = "server.toml: backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=...";
+    }
+    {
+      assertion = config.vps.updates.channel == "" || config.vps.updates.keys != [ ];
+      message = "server.toml: updates.channel requires at least one public key in updates.keys";
     }
   ];
 }

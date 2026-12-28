@@ -22,6 +22,23 @@ let
       }
     ];
   };
+  minimalConfig = server.extendModules {
+    modules = [
+      {
+        vps.updates.channel = lib.mkForce "";
+        vps.updates.keys = lib.mkForce [ ];
+        vps.backup.to = lib.mkForce "";
+      }
+    ];
+  };
+  channelWithoutKeyConfig = server.extendModules {
+    modules = [
+      {
+        vps.updates.channel = lib.mkForce "https://example.com/channel";
+        vps.updates.keys = lib.mkForce [ ];
+      }
+    ];
+  };
 in
 {
   behaviour = import ./test.nix { inherit self pkgs; };
@@ -32,6 +49,22 @@ in
       pkgs.runCommandLocal "check-bad-config" { } "touch $out"
     else
       throw "vps.backup.to password guard did not reject a URL holding a password";
+  minimal-config =
+    if lib.all (a: a.assertion) minimalConfig.config.assertions then
+      builtins.seq minimalConfig.config.system.build.toplevel.drvPath (
+        pkgs.runCommandLocal "check-minimal-config" { } "touch $out"
+      )
+    else
+      throw "vps minimal config with empty updates.channel, updates.keys, backup.to did not evaluate cleanly";
+  updates-channel-key-guard =
+    if
+      lib.any (
+        a: !a.assertion && lib.hasInfix "updates.channel requires" a.message
+      ) channelWithoutKeyConfig.config.assertions
+    then
+      pkgs.runCommandLocal "check-updates-channel-key-guard" { } "touch $out"
+    else
+      throw "vps.updates.channel without updates.keys did not get rejected";
   scripts =
     pkgs.runCommandLocal "check-scripts"
       {
@@ -42,6 +75,8 @@ in
           if [ -d "${scriptFiles}/$d" ]; then find "${scriptFiles}/$d" -name '*.sh' -exec shellcheck -S warning {} +; fi
         done
         shellcheck -s bash -S warning ${scriptFiles}/os/agent/*.sh
+        shellcheck -s bash -S warning "${scriptFiles}/install.sh"
+        bash -n "${scriptFiles}/install.sh"
         if [ -f "${scriptFiles}/host/install.sh" ]; then
           rendered=install.rendered.sh
           sed \

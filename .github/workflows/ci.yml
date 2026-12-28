@@ -23,6 +23,7 @@ jobs:
         run: |
           find host tests apt-tables -name '*.sh' -exec shellcheck -S warning {} +
           shellcheck -s bash -S warning os/agent/*.sh
+          shellcheck -s bash -S warning install.sh
 
   nix:
     runs-on: ubuntu-latest

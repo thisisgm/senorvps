@@ -108,7 +108,7 @@ in
       ];
       allowed-users = [ "*" ];
       trusted-users = [ "root" ];
-      substituters = [ settings.updates.channel ];
+      substituters = lib.optional (settings.updates.channel != "") settings.updates.channel;
       trusted-public-keys = settings.updates.keys;
       always-allow-substitutes = true;
       max-jobs = 2;

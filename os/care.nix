@@ -128,13 +128,18 @@ let
 
   health = sh "vps-health" ''
     # vps-health [seconds]: every part a person needs must answer. Prints what is missing.
+    C=${lib.escapeShellArg settings.updates.channel}
     end=$(( $(date +%s) + ''${1:-1} ))
     while :; do bad=""
       [ -n "$(ss -Hltn 'sport = :22')" ] || bad="$bad ssh"
       if [ -e /persist/vps/tailscale-joined ]; then
         timeout 10 tailscale status --json 2>/dev/null | jq -e '.BackendState=="Running" and .Self.Online' >/dev/null || bad="$bad tailscale"; fi
       if [ -e /persist/vps/t3-ready ] || [ -e /home/agent/.config/systemd/user/t3code.service ]; then curl -fsS -m 5 http://127.0.0.1:3773/.well-known/t3/environment 2>/dev/null | jq -e .serverVersion >/dev/null 2>&1 || bad="$bad t3"; fi
-      curl -fsS -m 8 -o /dev/null "${settings.updates.channel}/release.json" 2>/dev/null || curl -fsS -m 8 -o /dev/null https://cache.nixos.org/nix-cache-info 2>/dev/null || bad="$bad internet"
+      if [ -n "$C" ]; then
+        curl -fsS -m 8 -o /dev/null "$C/release.json" 2>/dev/null || curl -fsS -m 8 -o /dev/null https://cache.nixos.org/nix-cache-info 2>/dev/null || bad="$bad internet"
+      else
+        curl -fsS -m 8 -o /dev/null https://cache.nixos.org/nix-cache-info 2>/dev/null || bad="$bad internet"
+      fi
       # Parts that were already broken before an update do not count against it
       for x in $(cat /persist/vps/update/broken-before 2>/dev/null); do bad=$(printf '%s' "$bad" | sed "s/ $x\b//"); done
       [ -z "$bad" ] && { echo healthy; exit 0; }
@@ -143,6 +148,7 @@ let
 
   confirm = shWith "vps-confirm" [ vpsBoot ] ''
     ${say}
+    backup_to=${lib.escapeShellArg settings.backup.to}
     B=/persist/vps/boot; sys=$(readlink -f $B/trial)
     booted=$(readlink -f /run/booted-system)
     current=$(readlink -f /run/current-system)
@@ -160,12 +166,15 @@ let
         echo "  - Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
       fi
       echo "  - Remove the old OS disk contents once confirmed: sudo vps-finish"
-      echo "  - After the first backup, save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+      if [ -n "$backup_to" ]; then
+        echo "  - After the first backup, save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+      fi
       echo "  - Check status and notices: sudo vps-status"
     fi'';
 
   checkNotices = sh "vps-check-notices" ''
     ${say}
+    backup_to=${lib.escapeShellArg settings.backup.to}
     out=/run/vps-notices
     tmp=/run/vps-notices.new.$$
     trap 'rm -f -- "$tmp"' EXIT
@@ -207,7 +216,7 @@ let
         esac
       fi
     fi
-    if [ -s /persist/vps/secrets/backup-key ] && [ ! -e /persist/vps/secrets/backup-key-acked ]; then
+    if [ -n "$backup_to" ] && [ -s /persist/vps/secrets/backup-key ] && [ ! -e /persist/vps/secrets/backup-key-acked ]; then
       add "ACTION: Save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
     fi
     if [ -s "$tmp" ]; then
@@ -365,6 +374,7 @@ let
     echo "backup key acknowledged; you can remove the pending notice."'';
 
   status = shWith "vps-status" [ checkNotices health ] ''
+    backup_to=${lib.escapeShellArg settings.backup.to}
     if [ "$(id -u)" -eq 0 ]; then vps-check-notices || true; fi
     echo "SenorVPS status"
     echo "release: $(cat /etc/vps/release 2>/dev/null || echo unknown)"
@@ -425,14 +435,18 @@ let
     else
       echo "tailscale: not joined (run: sudo vps-join)"
     fi
-    if [ -s /persist/vps/secrets/backup-key ]; then
-      if [ -e /persist/vps/secrets/backup-key-acked ]; then
-        echo "backup key: acknowledged off-box"
+    if [ -n "$backup_to" ]; then
+      if [ -s /persist/vps/secrets/backup-key ]; then
+        if [ -e /persist/vps/secrets/backup-key-acked ]; then
+          echo "backup key: acknowledged off-box"
+        else
+          echo "backup key: NOT acknowledged; save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+        fi
       else
-        echo "backup key: NOT acknowledged; save /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
+        echo "backup key: not created yet (first backup creates it)"
       fi
     else
-      echo "backup key: not created yet (first backup creates it)"
+      echo "backup: not configured"
     fi
     if [ -e /persist/vps/update/reboot-pending ]; then
       echo "pending reboot: $(cat /persist/vps/update/reboot-pending 2>/dev/null || true)"
@@ -492,7 +506,8 @@ let
   update = shWith "vps-update" [ vpsBoot health t3Idle ] ''
     ${say}
     ${recordIncident}
-    C=${lib.escapeShellArg settings.updates.channel}; W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
+    C=${lib.escapeShellArg settings.updates.channel}; if [ -z "$C" ]; then echo "no update channel configured"; exit 0; fi
+    W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
     if systemctl is-active -q vps-undo; then say "an earlier update was interrupted: waiting until it is taken back"; exit 0; fi
     lv=""
@@ -813,7 +828,11 @@ let
     ok=0; for _ in $(seq 20); do if curl -fsS -m 5 -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; then ok=1; break; fi; sleep 3; done
     if [ "$ok" != 1 ]; then say "T3 did not come back after maintenance"; fi'';
 
-  backup = sh "vps-backup" "systemctl start restic-backups-server; tail -n 1 /persist/vps/history";
+  backup =
+    if settings.backup.to == "" then
+      sh "vps-backup" ''echo "backup: not configured"''
+    else
+      sh "vps-backup" "systemctl start restic-backups-server; tail -n 1 /persist/vps/history";
 
   copyDatabases = sh "copy-databases" ''
     umask 077; cd || exit; c=/home/agent/.local/state/db-copy; rm -rf /home/agent/.local/state/db-copy; mkdir -p "$c"; n=0
@@ -1023,7 +1042,7 @@ in
       OnUnitInactiveSec = "10min";
     };
   };
-  services.restic.backups.server = {
+  services.restic.backups.server = lib.mkIf (settings.backup.to != "") {
     repository = settings.backup.to;
     initialize = true;
     checkOpts = [ "--read-data-subset=3.5%" ];
@@ -1092,10 +1111,12 @@ in
         fi''
     );
   };
-  systemd.services.restic-backups-server.serviceConfig = {
-    Nice = 10;
-    IOSchedulingClass = "idle";
-    TimeoutStartSec = "6h";
+  systemd.services = lib.mkIf (settings.backup.to != "") {
+    restic-backups-server.serviceConfig = {
+      Nice = 10;
+      IOSchedulingClass = "idle";
+      TimeoutStartSec = "6h";
+    };
   };
   systemd.tmpfiles.settings.vps-secrets = {
     "/persist/vps/secrets".d.mode = "0700";
