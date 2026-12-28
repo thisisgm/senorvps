@@ -40,7 +40,8 @@ SUPPORTED_PROTOCOLS = (
     "2025-03-26",
     "2024-11-05",
 )
-DEFAULT_PROTOCOL = "2026-07-28"
+_REQUEST_LOGGING_PROTOCOL = "2026-07-28"
+DEFAULT_PROTOCOL = _REQUEST_LOGGING_PROTOCOL
 SERVER_INFO = {"name": "senormcp", "version": "1.0.0"}
 SERVER_INSTRUCTIONS = (
     "Ubuntu-like Bash. Passwordless sudo, dpkg -i, "
@@ -67,12 +68,16 @@ SERVER_INSTRUCTIONS = (
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
-_STDOUT_LOCK = threading.Lock()
 _LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")
+_WARNING_LEVELS = _LOG_LEVELS[:4]
+_LOG_LEVEL_META = "io.modelcontextprotocol/logLevel"
 _OOM_HINT = "Lower build/test concurrency (e.g. -j2) or split memory-heavy steps before retrying."
+_INCIDENT_CACHE_TTL = 2.0
+_INCIDENT_CACHE_LOCK = threading.Lock()
+_incident_cache = None
 
 
-def server_instructions(incidents=None):
+def server_instructions(incidents=None, *, include_incidents=True):
     if os.uname().machine == "aarch64":
         arch_suffix = (
             " apt table installs and auto-installed Chromium are x86_64-only for now. "
@@ -81,16 +86,16 @@ def server_instructions(incidents=None):
     else:
         arch_suffix = " Use apt-get install for table packages."
     instructions = SERVER_INSTRUCTIONS + arch_suffix
+    if not include_incidents:
+        return instructions
     if incidents is None:
         incidents = collect_incidents()
     if not incidents:
         return instructions
     prefix = " RECENT INCIDENTS: "
     suffix = ". Call server_info for details."
-    # Put live signals first so they fit alongside recent recorded events.
     items = "; ".join(
-        f"{item['kind']}: {item['summary'].rstrip('.')}"
-        for item in sorted(incidents, key=lambda item: item["ts"].removesuffix("Z"), reverse=True)
+        f"{item['kind']}: {item['summary'].rstrip('.')}" for item in incidents
     )
     return instructions + prefix + items[:320 - len(prefix) - len(suffix)].rstrip(" ;.") + suffix
 
@@ -266,17 +271,19 @@ def _yaml_key(key):
     return str(key)
 
 
-def _server_capabilities():
-    return {
+def _server_capabilities(*, legacy_logging=False):
+    capabilities = {
         "resources": {},
         "tools": {},
-        "logging": {},
         "extensions": {
             "io.modelcontextprotocol/skills": {
                 "directoryRead": False,
             }
         },
     }
+    if legacy_logging:
+        capabilities["logging"] = {}
+    return capabilities
 
 
 def _normalize_yaml_value(value, seen=None):
@@ -827,25 +834,48 @@ def _oom_kills():
     data = _incident_file(path, 4096)
     if data is None:
         return None
-    counts = {}
     for line in data.splitlines():
         key, _, value = line.partition(b" ")
         value = value.strip()
-        if key in (b"oom_kill", b"oom_group_kill") and len(value) <= 20 and value.isdigit():
-            counts[key] = int(value)
-    return sum(counts.values()) if counts else None
+        if key == b"oom_kill" and len(value) <= 20 and value.isdigit():
+            return int(value)
+    return None
 
 
-def _failed_user_units():
+def _recent_failed_unit_ids(output, now, max_age_sec):
+    units = []
+    for stanza in output.split(b"\n\n"):
+        props = dict(line.split(b"=", 1) for line in stanza.splitlines() if b"=" in line)
+        unit = props.get(b"Id", b"")
+        if not re.fullmatch(rb"[a-zA-Z0-9:_.@\\-]{1,255}", unit):
+            continue
+        _, _, timestamp = props.get(b"StateChangeTimestamp", b"").partition(b" ")
+        timestamp, _, zone = timestamp.rpartition(b" ")
+        if zone != b"UTC":
+            continue
+        try:
+            stamp = datetime.datetime.fromisoformat(timestamp.decode("ascii"))
+        except ValueError:
+            continue
+        age = (now - stamp.replace(tzinfo=datetime.timezone.utc)).total_seconds()
+        if 0 <= age <= max_age_sec:
+            units.append(unit.decode("ascii"))
+    return list(dict.fromkeys(units))
+
+
+def _failed_user_units(now, max_age_sec):
     if os.environ.get("SENORVPS_CHECK_USER_UNITS", "1") == "0":
         return None
-    env = None
-    if not (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
+    env = dict(os.environ, LC_ALL="C", TZ="UTC")
+    if not (env.get("XDG_RUNTIME_DIR") or env.get("DBUS_SESSION_BUS_ADDRESS")):
         runtime_dir = f"/run/user/{os.getuid()}"
         if not os.path.exists(os.path.join(runtime_dir, "bus")):
             return None
-        env = dict(os.environ, XDG_RUNTIME_DIR=runtime_dir)
-    cmd = ["systemctl", "--user", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"]
+        env["XDG_RUNTIME_DIR"] = runtime_dir
+    cmd = [
+        "systemctl", "--user", "show", "*", "--state=failed",
+        "-p", "Id", "-p", "StateChangeTimestamp", "--no-pager",
+    ]
     deadline = time.monotonic() + 0.8
     try:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
@@ -859,11 +889,7 @@ def _failed_user_units():
                     if not chunk:
                         if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:
                             return None
-                        return list(dict.fromkeys(
-                            fields[0].decode("ascii") for line in output.splitlines()
-                            if (fields := line.split(None, 1))
-                            and re.fullmatch(rb"[a-zA-Z0-9:_.@\\-]{1,255}", fields[0])
-                        ))
+                        return _recent_failed_unit_ids(bytes(output), now, max_age_sec)
                     output.extend(chunk)
                 return None
             finally:
@@ -881,19 +907,23 @@ def _env_float(name, default):
     return value if math.isfinite(value) else default
 
 
-def _low_disk_summary():
+def _disk_state():
     threshold = _env_float("SENORVPS_DISK_WARN_GB", 2.0)
     details = []
-    low = False
+    available = []
     for mount in ("/persist", "/tmp"):
         try:
             free = shutil.disk_usage(mount).free / (1024 ** 3)
         except OSError:
             details.append(f"{mount} unavailable")
         else:
-            low |= free < threshold
+            available.append(free)
             details.append(f"{mount} {free:.1f} GB")
-    return f"low free disk ({', '.join(details)})" if low else None
+    free = min(available, default=None)
+    if free is None:
+        return None, False
+    summary = f"low free disk ({', '.join(details)})" if free < threshold else None
+    return summary, free >= threshold + 0.5
 
 
 def _unit_incident(units):
@@ -916,19 +946,13 @@ class _IncidentSnapshot:
     def __init__(self, max_age_sec=86400):
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.recorded = _recorded_incidents(self.now, max_age_sec)
+        self.failed_units = _failed_user_units(self.now, max_age_sec)
         self.oom_kills = _oom_kills()
-        self.failed_units = _failed_user_units()
-        self.low_disk = _low_disk_summary()
+        self.low_disk, self.disk_recovered = _disk_state()
 
     def recent(self):
         ts = self.now.isoformat().replace("+00:00", "Z")
         incidents = (self.recorded or [])[:10]
-        if self.oom_kills:
-            incidents.append({
-                "ts": ts, "kind": "oom_kill", "count": self.oom_kills,
-                "summary": f"cgroup OOM killer terminated {self.oom_kills} agent process(es) since boot",
-                "hint": "An agent command exceeded available RAM; lower build/test concurrency (e.g. -j2) or split memory-heavy jobs.",
-            })
         if self.failed_units:
             incidents.append({"ts": ts, **_unit_incident(self.failed_units)})
         if self.low_disk:
@@ -936,8 +960,22 @@ class _IncidentSnapshot:
         return incidents
 
 
+def _incident_snapshot(max_age_sec=86400, *, refresh=False):
+    global _incident_cache
+    if _env_float("SENORVPS_WATCH_SEC", 5.0) < 0.5:
+        return _IncidentSnapshot(max_age_sec)
+    with _INCIDENT_CACHE_LOCK:
+        if not refresh and _incident_cache is not None:
+            age_limit, collected_at, snapshot = _incident_cache
+            if age_limit == max_age_sec and time.monotonic() - collected_at < _INCIDENT_CACHE_TTL:
+                return snapshot
+        snapshot = _IncidentSnapshot(max_age_sec)
+        _incident_cache = (max_age_sec, time.monotonic(), snapshot)
+        return snapshot
+
+
 def collect_incidents(max_age_sec=86400):
-    return _IncidentSnapshot(max_age_sec).recent()
+    return _incident_snapshot(max_age_sec).recent()
 
 
 class _IncidentSession:
@@ -947,7 +985,7 @@ class _IncidentSession:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.thread = None
-        self.initialized = False
+        self.protocol = None
         self.level = "warning"
         self.baseline_oom_kills = None
         self.seen_keys = set()
@@ -958,54 +996,55 @@ class _IncidentSession:
     def _key(item):
         return item["ts"], item["kind"], item["summary"], item["hint"]
 
-    def initialize(self):
-        snapshot = _IncidentSnapshot()
-        if not self.initialized:
-            self.baseline_oom_kills = snapshot.oom_kills
-            self.seen_keys = {self._key(item) for item in snapshot.recorded or []}
-            self.failed_units = set(snapshot.failed_units or [])
-            self.low_disk = snapshot.low_disk is not None
+    @property
+    def legacy_logging(self):
+        return self.protocol is not None and self.protocol != _REQUEST_LOGGING_PROTOCOL
+
+    def initialize(self, protocol):
+        snapshot = _incident_snapshot(refresh=True)
+        self.baseline_oom_kills = snapshot.oom_kills
+        self.seen_keys = {self._key(item) for item in snapshot.recorded or []}
+        self.failed_units = set(snapshot.failed_units or [])
+        self.low_disk = snapshot.low_disk is not None
+        self.protocol = protocol
         return snapshot.recent()
 
     def start(self):
-        if self.initialized:
-            return
-        self.initialized = True
-        if self.interval > 0:
+        if self.legacy_logging and self.interval > 0:
             self.thread = threading.Thread(target=self._watch, daemon=True)
             self.thread.start()
 
     def close(self):
         self.stop.set()
         if self.thread is not None:
-            self.thread.join(timeout=1)
+            self.thread.join(timeout=0.2)
 
     def _watch(self):
         interval = min(threading.TIMEOUT_MAX, max(0.05, self.interval))
-        while not self.stop.wait(interval):
-            try:
+        try:
+            while not self.stop.wait(interval):
                 self.check_new_incidents()
-            except BrokenPipeError:
-                self.stop.set()
+        except BrokenPipeError:
+            self.stop.set()
 
     def set_level(self, level):
         with self.lock:
             self.level = level
 
     def _warn(self, data):
-        if self.stop.is_set() or _LOG_LEVELS.index(self.level) > _LOG_LEVELS.index("warning"):
+        if self.stop.is_set() or self.level not in _WARNING_LEVELS:
             return
         self.send({
             "jsonrpc": "2.0", "method": "notifications/message",
             "params": {
                 "level": "warning", "logger": "senormcp",
-                "data": {**data, "caused_during_session": True},
+                "data": {**data, "observed_during_session": True},
             },
-        })
+        }, stop=self.stop)
 
     def check_new_incidents(self):
+        snapshot = _incident_snapshot()
         with self.lock:
-            snapshot = _IncidentSnapshot()
             if snapshot.oom_kills is not None:
                 baseline = self.baseline_oom_kills
                 self.baseline_oom_kills = snapshot.oom_kills
@@ -1013,7 +1052,10 @@ class _IncidentSession:
                     delta = snapshot.oom_kills - baseline
                     self._warn({
                         "kind": "oom_kill", "delta": delta, "total_since_boot": snapshot.oom_kills,
-                        "summary": f"A command during this session triggered {delta} OOM kill(s) (total {snapshot.oom_kills} since boot)",
+                        "summary": (
+                            "An OOM kill occurred in the agent slice on this server "
+                            f"(+{delta}, total {snapshot.oom_kills} since boot)"
+                        ),
                         "hint": _OOM_HINT,
                     })
             if snapshot.recorded is not None:
@@ -1029,9 +1071,12 @@ class _IncidentSession:
                 if new:
                     self._warn(_unit_incident(new))
                 self.failed_units = set(snapshot.failed_units)
-            if snapshot.low_disk and not self.low_disk:
-                self._warn(_disk_incident(snapshot.low_disk))
-            self.low_disk = snapshot.low_disk is not None
+            if snapshot.low_disk:
+                if not self.low_disk:
+                    self._warn(_disk_incident(snapshot.low_disk))
+                self.low_disk = True
+            elif snapshot.disk_recovered:
+                self.low_disk = False
 
 
 def _active_runs():
@@ -1603,6 +1648,7 @@ def server_info(catalog):
     tools = sorted(name for name in TOOL_NAMES if shutil.which(name))
     fleet_cfg = load_fleet_config()
     health = collect_local_health(fleet_cfg)
+    snapshot = _incident_snapshot()
     info = {
         "release": _read_text_file("/etc/vps/release", limit=256),
         "kernel": uname.release,
@@ -1619,7 +1665,8 @@ def server_info(catalog):
         "fleet_peers": fleet_cfg["peers"],
         "tools": tools,
         "skills": sorted(catalog.by_name),
-        "incidents": collect_incidents(),
+        "incidents": snapshot.recent(),
+        "oom_kills_since_boot": snapshot.oom_kills,
     }
     return json.dumps(info, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -1712,6 +1759,10 @@ def handle_request(message, catalog, session):
         return _error(request_id, -32603, "Internal error")
     if not has_id:
         return None
+    if session.protocol == _REQUEST_LOGGING_PROTOCOL and method != "initialize":
+        meta = params.get("_meta")
+        if isinstance(meta, dict) and meta.get(_LOG_LEVEL_META) in _WARNING_LEVELS:
+            session.check_new_incidents()
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
@@ -1735,18 +1786,19 @@ def dispatch(method, params, catalog, session):
             raise RpcError(-32602, "Invalid params")
         if protocol not in SUPPORTED_PROTOCOLS:
             protocol = DEFAULT_PROTOCOL
+        incidents = session.initialize(protocol)
         return {
             "protocolVersion": protocol,
-            "capabilities": _server_capabilities(),
+            "capabilities": _server_capabilities(legacy_logging=session.legacy_logging),
             "serverInfo": dict(SERVER_INFO),
-            "instructions": server_instructions(session.initialize()),
+            "instructions": server_instructions(incidents),
         }
     if method == "server/discover":
         return {
             "resultType": "complete",
             "supportedVersions": list(SUPPORTED_PROTOCOLS),
             "capabilities": _server_capabilities(),
-            "instructions": server_instructions(),
+            "instructions": server_instructions(include_incidents=False),
             "_meta": {
                 "io.modelcontextprotocol/serverInfo": dict(SERVER_INFO),
             },
@@ -1758,6 +1810,8 @@ def dispatch(method, params, catalog, session):
     if method == "ping":
         return {}
     if method == "logging/setLevel":
+        if not session.legacy_logging:
+            raise RpcError(-32601, "Method not found")
         level = params.get("level")
         if level not in _LOG_LEVELS:
             raise RpcError(-32602, "Invalid params")
@@ -1904,18 +1958,35 @@ def main(argv=None):
         return serve_health(args.host, port, args.bind_retry_sec)
     catalog = Catalog(_resolve_skills_dir(args.skills_dir))
 
-    stdout = sys.stdout.buffer
+    stdout_fd = sys.stdout.fileno()
     stdin = sys.stdin.buffer
+    disconnected = threading.Event()
+    write_lock = threading.Lock()
 
-    def send(payload):
+    def send(payload, *, stop=None):
         data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-        with _STDOUT_LOCK:
-            stdout.write(data.encode("utf-8") + b"\n")
-            stdout.flush()
+        with write_lock:
+            if stop is not None and stop.is_set():
+                return
+            if disconnected.is_set():
+                raise BrokenPipeError
+            # The daemon watcher may be blocked at EOF. It must never hold a
+            # Python buffered stream lock during interpreter shutdown.
+            remaining = memoryview(data.encode("utf-8") + b"\n")
+            try:
+                while remaining:
+                    remaining = remaining[os.write(stdout_fd, remaining):]
+            except BrokenPipeError:
+                disconnected.set()
+                with open(os.devnull, "wb") as sink:
+                    os.dup2(sink.fileno(), stdout_fd)
+                raise
 
     session = _IncidentSession(send)
     try:
         for raw_line in stdin:
+            if disconnected.is_set():
+                break
             if not raw_line.strip():
                 continue
             try:
@@ -1931,16 +2002,20 @@ def main(argv=None):
             except (UnicodeDecodeError, ValueError, RecursionError):
                 send(_error(None, -32700, "Parse error"))
                 continue
-            response = handle_request(message, catalog, session)
+            method = message.get("method") if isinstance(message, dict) else None
+            candidate = _IncidentSession(send) if method == "initialize" else session
+            response = handle_request(message, catalog, candidate)
             if response is None:
                 continue
+            initialized = method == "initialize" and "result" in response
+            if initialized:
+                session.close()
+                session = candidate
             send(response)
-            method = message.get("method") if isinstance(message, dict) else None
-            if method == "initialize":
-                if "result" in response:
-                    session.start()
-            elif session.initialized:
-                session.check_new_incidents()
+            if initialized:
+                session.start()
+    except BrokenPipeError:
+        pass
     finally:
         session.close()
     return 0
