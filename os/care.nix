@@ -747,6 +747,7 @@ let
         curl -fsS -m 20 -o new.json "$C/releases/$lv.json"
         curl -fsS -m 20 -o new.json.minisig "$C/releases/$lv.json.minisig"
       else
+        lv=""
         curl -fsS -m 20 -o new.json "$C/release.json"
         curl -fsS -m 20 -o new.json.minisig "$C/release.json.minisig"
       fi

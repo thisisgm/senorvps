@@ -405,7 +405,7 @@ Configuration options:
   --ssh-keys-file <path>            file containing bare admin SSH public keys
   --agent-root                      allow the agent user sudo as root
   --t3-first <version>              initial T3 Code version (default: latest)
-  --channel <url>                   update release channel URL (optional)
+  --channel <url>                   update channel (default https://releases.thisisgm.com, "" to opt out)
   --channel-key <key>               Nix cache public key for the channel
   --release-key <key>               minisign release public key for a direct install with an update channel
   --backup-to <repo>                restic repository URL or path (optional)
@@ -441,6 +441,11 @@ backup_credentials_re='.*://[^/@]*:[^/@]*@|^sftp:[^/@]*:[^/@]*@|[?]'
 name_re='^[a-zA-Z0-9]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?$'
 timezone_re='^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$'
 channel_re='^$|^(https?|file)://[^[:space:]@?'"'"'"]+$'
+default_channel='https://releases.thisisgm.com'
+default_channel_key='senorvps-1:CsEUyKqcvyMugphCT1wvdimKbPkAhJmCioUbxFfckCo='
+default_release_key='RWR1fkcjqqXrhyvJmek8XqPjdnDdVlIK287aSUy2Vqyf6WjdTY/C1MDF'
+nix_installer_url='https://releases.nixos.org/nix/nix-2.36.1/install'
+nix_installer_sha256='70747cfedea7aa9306e0aed7344736d95602c7c85578a2d4b5f23e9a3f1bcd36'
 t3_re='^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$'
 key_re='(^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
 clean_key_re='^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
@@ -516,7 +521,31 @@ validate_timezone() {
 }
 
 validate_channel() {
-  [[ $1 =~ $channel_re ]]
+  local host authority
+  channel_error="updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string"
+  [[ $1 =~ $channel_re && $1 != *\\* ]] || return 1
+  [[ $1 == http://* ]] || return 0
+
+  channel_error="updates.channel must use https:// (plain http:// is allowed only for local or private lab addresses)"
+  authority=${1#http://}
+  authority=${authority%%/*}
+  validate_peer "$authority" || return 1
+  if [[ $authority == \[* ]]; then
+    host=${authority#\[}
+    host=${host%%\]*}
+    [[ $host != *[^:]: ]] || return 1
+    case ${host,,} in
+      f[cd][0-9a-f][0-9a-f]:*|fe[89ab][0-9a-f]:*) return 0 ;;
+    esac
+    [[ $host =~ ^[0:]+1$ ]]
+  else
+    host=${authority%%:*}
+    case ${host,,} in
+      localhost|localhost.) return 0 ;;
+    esac
+    validate_ipv4 "$host" || return 1
+    [[ $host =~ ^(127|10|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\. ]]
+  fi
 }
 
 valid_token() {
@@ -902,6 +931,31 @@ def bad(message):
 
 path, check, *args = sys.argv[1:]
 
+def validate_channel(channel):
+    if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"\\\x00]+", channel):
+        raise ValueError("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
+    if not channel.startswith("http://"):
+        return
+    authority = channel[len("http://"):].split("/", 1)[0]
+    match = re.fullmatch(r"(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", authority)
+    if match and (match[2] is None or int(match[2]) <= 65535):
+        host = match[1].lower()
+        if host in ("localhost", "localhost."):
+            return
+        try:
+            address = ipaddress.IPv6Address(host[1:-1]) if host.startswith("[") else ipaddress.IPv4Address(host)
+        except ValueError:
+            pass
+        else:
+            # Use explicit ranges so Python versions agree on which addresses are local.
+            networks = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                        "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10")
+            if (address.version == 6 or str(address) == host) and any(
+                address in ipaddress.ip_network(network) for network in networks
+            ):
+                return
+    raise ValueError("updates.channel must use https:// (plain http:// is allowed only for local or private lab addresses)")
+
 def valid_ssh_key(line):
     if not isinstance(line, str) or any(c in line for c in "\r\n\0"):
         return False
@@ -1131,14 +1185,14 @@ if not isinstance(t3, str) or not re.fullmatch(r"|[0-9]+\.[0-9]+\.[0-9]+([.-][a-
 updates = data.get("updates", {})
 channel = updates.get("channel", "")
 ukeys = updates.get("keys", [])
-if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"]+", channel):
-    bad("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
+try:
+    validate_channel(channel)
+except ValueError as exc:
+    bad(str(exc))
 if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
     bad("updates.keys is invalid")
 if channel and not ukeys:
     bad("updates.channel requires at least one public key in updates.keys")
-if channel and args[0] == "1":
-    bad("updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed")
 backup = data.get("backup", {})
 dest = backup.get("to", "")
 if not isinstance(dest, str) or "\n" in dest or "\r" in dest:
@@ -1177,6 +1231,13 @@ if not isinstance(fpeers, list) or any(not isinstance(p, str) for p in fpeers):
 for peer in fpeers:
     if not valid_peer(peer):
         bad(f"fleet.peers contains an invalid peer: {peer!r}")
+
+if check == "cache":
+    if channel and ukeys:
+        print(channel)
+        print(" ".join(ukeys))
+else:
+    print(channel)
 PY
 }
 
@@ -1210,20 +1271,23 @@ toml_has_string() {
   ' < "$file"
 }
 
-toml_has_channel() { toml_has_string "$1" updates channel; }
 toml_has_backup() { toml_has_string "$1" backup to; }
 
 validate_toml_file() {
-  local file=$1 require_release_key=${2:-0}
+  local file=$1 require_release_key=${2:-0} config_channel
   [ -r "$file" ] || die "server.toml is not readable: $file"
   if ! command -v python3 >/dev/null 2>&1; then
-    if [ "$require_release_key" -eq 1 ] && toml_has_channel "$file"; then
-      die "updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases: stop, nothing changed"
-    fi
     toml_validation_deferred=1
     return 0
   fi
-  check_toml_file "$file" validate "$require_release_key" || die "server.toml validation failed: $file"
+  config_channel=$(check_toml_file "$file" validate) || die "server.toml validation failed: $file"
+  if [ "$require_release_key" -eq 1 ] && [ -n "$config_channel" ]; then
+    if [ "$config_channel" = "$default_channel" ] && [ "$release_key_explicit" -eq 0 ]; then
+      release_key=$default_release_key
+    else
+      die "updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases"
+    fi
+  fi
 }
 
 write_restore_bootstrap_toml() {
@@ -1262,11 +1326,11 @@ write_toml() {
     printf 't3_first = "%s"\n' "$(toml_escape "$t3_first")"
     printf '\n[updates]\nwindow = "04:00"\n'
     printf 'channel = "%s"\n' "$(toml_escape "$channel")"
-    printf 'keys = [\n'
     if [ -n "$channel_key" ]; then
-      printf '  "%s",\n' "$(toml_escape "$channel_key")"
+      printf 'keys = ["%s"]\n' "$(toml_escape "$channel_key")"
+    else
+      printf 'keys = []\n'
     fi
-    printf ']\n'
     printf '\n[backup]\nat = "03:30"\n'
     printf 'to = "%s"\n' "$(toml_escape "$backup_to")"
     printf '\n[fleet]\nslot = %s\npeers = [\n' "$fleet_slot"
@@ -1414,6 +1478,7 @@ find_nix_bin() {
 }
 
 ensure_nix() {
+  local installer_digest
   if [ ! -d /nix ]; then
     # shellcheck disable=SC2174
     mkdir -m 0755 -p /nix || die "cannot create /nix: stop"
@@ -1422,8 +1487,10 @@ ensure_nix() {
   if ! NIX_BIN=$(find_nix_bin); then
     step "install Nix (single-user)"
     nix_tmp=$(mktemp -d) || die "cannot create temporary directory"
-    curl -fL https://nixos.org/nix/install -o "$nix_tmp/install-nix.sh" ||
+    curl -fL --proto '=https' --proto-redir '=https' "$nix_installer_url" -o "$nix_tmp/install-nix.sh" ||
       die "download of the Nix installer failed"
+    installer_digest=$(sha256sum < "$nix_tmp/install-nix.sh") || die "cannot hash the Nix installer"
+    [ "${installer_digest%% *}" = "$nix_installer_sha256" ] || die "Nix installer checksum mismatch"
     HOME=/root USER=root NIX_BECOME=true NIX_CONFIG="build-users-group =" \
       sh "$nix_tmp/install-nix.sh" --no-daemon --yes --no-channel-add --no-modify-profile < /dev/null ||
       die "Nix installation failed"
@@ -1459,7 +1526,16 @@ ensure_nix_build_users() {
 }
 
 build_system() {
-  local cfg=$1 end_pct=$2 out rc=0
+  local cfg=$1 end_pct=$2 out rc=0 cache
+  local substituters=https://cache.nixos.org
+  local trusted_keys='cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY='
+  local cache_opts=()
+  cache=$(check_toml_file /nixos/vps/server.toml cache) || die "cannot read build cache settings from server.toml"
+  if [ -n "$cache" ]; then
+    substituters="${cache%%$'\n'*} $substituters"
+    trusted_keys="${cache#*$'\n'} $trusted_keys"
+    cache_opts+=(--option fallback true)
+  fi
   progress 18 "Build NixOS"
   ensure_nix_build_users
   out=$(
@@ -1475,8 +1551,9 @@ build_system() {
       --option cores 0 \
       --option max-substitution-jobs 32 \
       --option http-connections 50 \
-      --option substituters "https://cache.nixos.org" \
-      --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" \
+      --option substituters "$substituters" \
+      --option trusted-public-keys "$trusted_keys" \
+      "${cache_opts[@]}" \
       "${flake_ref}#nixosConfigurations.${cfg}.config.system.build.toplevel" \
       --override-input settings "path:/nixos/vps/server.toml"
   ) || rc=$?
@@ -1876,9 +1953,8 @@ direct_install() {
     step "restore data"
     fetch_restore_script "$sys"
     progress 88 "Restore data"
-    start_heartbeat
+    clear_progress
     run_restore "$restore_script" "$restore_repo" || die "restore failed: stop"
-    stop_heartbeat
     show_restore_notice
     toml_after=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
     validate_toml_file /nixos/vps/server.toml
@@ -1996,12 +2072,20 @@ setup_wizard() {
   done
   while :; do
     prompt_line "Update channel URL [${channel:-off}] (clear to turn off): " "$channel"
-    if [ "$reply" = clear ]; then reply=; channel_key=; release_key=; fi
+    if [ "$reply" = clear ]; then reply=; fi
     if validate_channel "$reply"; then
+      if [ "$reply" != "$channel" ]; then
+        channel_key=
+        release_key=
+        if [ "$reply" = "$default_channel" ] && [ -z "$pub" ]; then
+          channel_key=$default_channel_key
+          release_key=$default_release_key
+        fi
+      fi
       channel=$reply
       break
     fi
-    echo "Use http://, https://, or file:// without user info or a query string." >&2
+    echo "$channel_error" >&2
   done
   prompt_channel_keys true
   while :; do
@@ -2051,8 +2135,10 @@ main() {
   agent_root=0
   t3_first=
   channel=
+  channel_explicit=0
   channel_key=
   release_key=
+  release_key_explicit=0
   backup_to=
   fleet_slot=0
   fleet_peers_csv=
@@ -2165,10 +2251,10 @@ main() {
       --t3-first=*|--t3-version=*) t3_first=${1#*=}; shift ;;
       --channel)
         [ $# -ge 2 ] || die "--channel needs a value"
-        channel=$2
+        channel=$2; channel_explicit=1
         shift 2
         ;;
-      --channel=*) channel=${1#*=}; shift ;;
+      --channel=*) channel=${1#*=}; channel_explicit=1; shift ;;
       --channel-key)
         [ $# -ge 2 ] || die "--channel-key needs a value"
         channel_key=$2
@@ -2177,10 +2263,10 @@ main() {
       --channel-key=*) channel_key=${1#*=}; shift ;;
       --release-key)
         [ $# -ge 2 ] || die "--release-key needs a value"
-        release_key=$2
+        release_key=$2; release_key_explicit=1
         shift 2
         ;;
-      --release-key=*) release_key=${1#*=}; shift ;;
+      --release-key=*) release_key=${1#*=}; release_key_explicit=1; shift ;;
       --backup-to)
         [ $# -ge 2 ] || die "--backup-to needs a value"
         backup_to=$2
@@ -2292,10 +2378,7 @@ main() {
     die "server.toml file not readable: $server_toml_file"
   fi
   if [ -n "$pub" ] && ! validate_channel "$pub"; then
-    die "--pub must be an http, https, or file URL"
-  fi
-  if [ -n "$pub" ] && [ -z "$channel" ]; then
-    channel="${pub%/}/channel"
+    die "invalid --pub URL: $channel_error"
   fi
   if [ -z "$flake_ref" ] || [[ $flake_ref == *[[:space:]]* ]]; then
     die "--flake must be a non-empty flake reference"
@@ -2359,6 +2442,16 @@ main() {
   elif [ -n "$restore_repo" ]; then
     write_restore_bootstrap_toml "$toml_src"
   else
+    if [ "$channel_explicit" -eq 0 ]; then
+      if [ -n "$pub" ]; then channel="${pub%/}/channel"; else channel=$default_channel; fi
+    elif [ -z "$channel" ]; then
+      channel_key=
+      release_key=
+    fi
+    if [ -z "$pub" ] && [ "$channel" = "$default_channel" ]; then
+      channel_key=${channel_key:-$default_channel_key}
+      if [ "$release_key_explicit" -eq 0 ]; then release_key=$default_release_key; fi
+    fi
     if [ -n "$name" ]; then
       validate_name "$name" || die "invalid server name: $name"
     else
@@ -2381,7 +2474,7 @@ main() {
     validate_name "$name" || die "invalid server name: $name"
     validate_timezone "$timezone" || die "invalid timezone: $timezone"
     if [ -n "$channel" ]; then
-      validate_channel "$channel" || die "invalid update channel URL. Use http://, https://, or file:// without user info or a query string."
+      validate_channel "$channel" || die "$channel_error"
       [ -n "$channel_key" ] || die "updates.channel requires at least one public key in updates.keys"
       valid_token "$channel_key" || die "invalid channel public key"
     else

@@ -756,7 +756,32 @@ install_host_packages() {
 
 read_config() {
   python3 - "$@" <<'PYTHON'
-import base64, os, re, shutil, struct, subprocess, sys
+import base64, ipaddress, os, re, shutil, struct, subprocess, sys
+
+def validate_channel(channel):
+    if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"\\\x00]+", channel):
+        raise ValueError("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
+    if not channel.startswith("http://"):
+        return
+    authority = channel[len("http://"):].split("/", 1)[0]
+    match = re.fullmatch(r"(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", authority)
+    if match and (match[2] is None or int(match[2]) <= 65535):
+        host = match[1].lower()
+        if host in ("localhost", "localhost."):
+            return
+        try:
+            address = ipaddress.IPv6Address(host[1:-1]) if host.startswith("[") else ipaddress.IPv4Address(host)
+        except ValueError:
+            pass
+        else:
+            # Use explicit ranges so Python versions agree on which addresses are local.
+            networks = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                        "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10")
+            if (address.version == 6 or str(address) == host) and any(
+                address in ipaddress.ip_network(network) for network in networks
+            ):
+                return
+    raise ValueError("updates.channel must use https:// (plain http:// is allowed only for local or private lab addresses)")
 
 def valid_ssh_key(line):
     if not isinstance(line, str) or any(c in line for c in "\r\n\0"):
@@ -955,8 +980,7 @@ try:
         raise ValueError("timezone is invalid")
     if not isinstance(keys, list) or not keys or not all(valid_ssh_key(key) for key in keys):
         raise ValueError("admin.ssh_keys contains a missing or invalid SSH public key")
-    if not isinstance(channel, str) or not re.fullmatch(r"|(https?|file)://[^\s@?'\"]+", channel):
-        raise ValueError("updates.channel must be an HTTP, HTTPS, or file URL without user info or a query string")
+    validate_channel(channel)
     if not isinstance(backup, str) or "\n" in backup or "\r" in backup:
         raise ValueError("backup.to is invalid")
     if re.search(r".*://[^/@]*:[^/@]*@|^sftp:[^/@]*:[^/@]*@|[?]", backup):
@@ -1305,9 +1329,8 @@ P
     step "restore data"
     if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
     progress 65 "Restore data"
-    start_heartbeat
+    clear_progress
     run_restore "$restore_script" "$restore_repo" || die "restore failed: stop"
-    stop_heartbeat
     show_restore_notice
   fi
   config=$(read_config /nixos/vps/server.toml)

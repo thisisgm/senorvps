@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 On minimal Debian as `root`, run `apt-get update && apt-get install -y curl`, then use `| bash` in the command above.
 
-The wizard asks for a server name, admin SSH keys, and confirmation. Advanced settings such as the time zone are optional.
+The wizard asks for a server name, admin SSH keys, and confirmation. The installer defaults to the [signed public channel](https://releases.thisisgm.com) for fast binary installs and automatic daily kernel and tool updates. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options.
 
 1. Check that the server has joined your tailnet, reboot, and connect with `ssh admin@<tailscale-ip>`.
 2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.

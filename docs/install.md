@@ -36,7 +36,9 @@ apt-get update && apt-get install -y curl
 curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | bash
 ```
 
-The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, or the first T3 Code version, or to configure a signed update channel, backups, or a fleet. Enter `clear` at the version prompt to install the latest release. The direct installer builds from the project's flake and uses the existing network configuration to prepare the trial boot.
+The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, the first T3 Code version, the update channel, backups, or fleet settings. Enter `clear` at the T3 Code version prompt to install the latest version.
+
+Fresh direct installs default to the [signed public channel](https://releases.thisisgm.com) for fast binary installs and automatic daily kernel and tool updates. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
 
 At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
 
@@ -58,7 +60,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). Restore generates its own temporary bootstrap configuration and uses the snapshot's `server.toml`. Do not combine `--restore` with `--server-toml`.
+Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The installer uses the pinned Minisign key for the public channel in a supplied TOML file. For a custom channel, pass its Minisign public key with `--release-key` on the actual direct install. Restore generates its own temporary bootstrap configuration and uses the snapshot's `server.toml`. Do not combine `--restore` with `--server-toml`.
 
 ## Flags
 
@@ -72,7 +74,7 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--ssh-keys-file <path>` | Reads bare public keys, one per line. Can be combined with `--ssh-key`. An explicit list disables autodetection. |
 | `--agent-root` | Lets agents use `sudo` as root. Default is off. |
 | `--t3-first <version>`, `--t3-version <version>` | Sets `agents.t3_first`. A version pins the first install. An empty value (`""`) installs the latest T3 Code release. T3 Code updates itself after that. |
-| `--channel <url>` | Sets the optional release channel URL (`https://`, `http://`, or `file://`). |
+| `--channel <url>` | Sets the release channel URL. Defaults to `https://releases.thisisgm.com` for fresh direct installs. Use `""` to opt out. Use HTTPS for public channels. Plain HTTP is allowed only for local or private lab addresses. File URLs are also supported. |
 | `--channel-key <key>` | Sets the channel's public Nix cache key in generated TOML. If repeated, only the last value is kept. |
 | `--release-key <key>` | Saves the public Minisign verification key for direct installs with a channel. |
 | `--backup-to <repo>` | Sets an optional restic repository URL or path. Use a location without spaces or credentials. |
