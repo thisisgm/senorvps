@@ -51,6 +51,29 @@ let
   # vps-boot <system> [current|trial]: write the boot menu. Disk ids were saved at install time.
   vpsBoot = sh "vps-boot" ''
     sys=$(readlink -f "$1"); slot=''${2:-current}; S=/persist/vps; . /persist/vps/disk.env   # UUID, GRUBDIR, PARAMS
+    normalize_params() {
+      local token rest what where fstype opts out=""
+      for token in $PARAMS; do
+        case $token in
+          rd.systemd.mount-extra=*|systemd.mount-extra=*)
+            rest=''${token#*=}
+            IFS=: read -r what where fstype opts <<< "$rest"
+            case $where in
+              /sysroot/nix|/sysroot/persist|/run/vps/disk)
+                case ",$opts," in
+                  *,noatime,*) ;;
+                  *,*) opts="''${opts:+$opts,}noatime" ;;
+                esac
+                token="''${token%%=*}=$what:$where:$fstype''${opts:+:$opts}"
+                ;;
+            esac
+            ;;
+        esac
+        out="''${out:+$out }$token"
+      done
+      PARAMS=$out
+    }
+    normalize_params
     mkdir -p "$S/boot"; ln -sfn "$sys" "$S/boot/$slot"; ln -sfn "$sys" "/nix/var/nix/gcroots/vps-$slot"
     # Every system describes how it starts in boot.json (Nix's "bootspec")
     entry(){ p=$(readlink -f "$S/boot/$2") || return 0; [ -e "$p/init" ] || return 0

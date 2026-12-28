@@ -16,6 +16,57 @@ let
       cp /persist/vps/network/* /run/systemd/network/
     '';
   };
+  swap = pkgs.writeShellApplication {
+    name = "vps-swap";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.e2fsprogs
+      pkgs.util-linux
+    ];
+    text = ''
+      umask 077
+      mem_kb=0
+      while read -r key value _; do
+        if [ "$key" = "MemTotal:" ]; then mem_kb=$value; break; fi
+      done < /proc/meminfo
+      mem_mb=$(( mem_kb / 1024 ))
+      target=$(( mem_mb / 2 ))
+      if [ "$target" -lt 4096 ]; then target=4096; fi
+      if [ "$target" -gt 16384 ]; then target=16384; fi
+      current_mb=0
+      if [ -f /persist/swapfile ]; then
+        size_bytes=$(stat -c %s /persist/swapfile)
+        current_mb=$(( size_bytes / 1024 / 1024 ))
+      fi
+      free_mb=$(df --output=avail -BM /persist | tail -n 1 | tr -dc '0-9')
+      cap_mb=$(( (free_mb + current_mb) / 10 ))
+      if [ "$cap_mb" -lt 1024 ]; then cap_mb=1024; fi
+      if [ "$target" -gt "$cap_mb" ]; then target=$cap_mb; fi
+      if [ "$current_mb" -gt 0 ]; then
+        diff=$(( current_mb - target ))
+        if [ "$diff" -lt 0 ]; then diff=$(( -diff )); fi
+        if [ "$diff" -le 512 ]; then exit 0; fi
+      fi
+      if [ -e /persist/swapfile ] && [ "$current_mb" -ge "$target" ]; then
+        rm -f /persist/swapfile
+      fi
+      tmp=/persist/swapfile.new
+      rm -f "$tmp"
+      : > "$tmp"
+      chattr +C "$tmp" 2>/dev/null || true
+      dd if=/dev/zero of="$tmp" bs=1M count="$target" status=none
+      mkswap "$tmp" >/dev/null
+      chmod 600 "$tmp"
+      mv -f "$tmp" /persist/swapfile
+    '';
+  };
+  mthp = pkgs.writeShellApplication {
+    name = "vps-mthp";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      echo always > /sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled
+    '';
+  };
 in
 {
   imports = [ "${modulesPath}/profiles/qemu-guest.nix" ];
@@ -43,6 +94,8 @@ in
       substituters = [ settings.updates.channel ];
       trusted-public-keys = settings.updates.keys;
       always-allow-substitutes = true;
+      max-jobs = 2;
+      cores = 0;
       min-free = 2 * 1024 * 1024 * 1024;
       max-free = 5 * 1024 * 1024 * 1024;
       connect-timeout = 5;
@@ -89,7 +142,6 @@ in
     "panic=20"
     "boot.panic_on_fail"
     "systemd.crash_action=reboot"
-    "zswap.enabled=1"
     "systemd.gpt_auto=0"
   ];
   boot.kernelModules = [ "tcp_bbr" ];
@@ -153,9 +205,51 @@ in
   swapDevices = [
     {
       device = "/persist/swapfile";
-      size = 1024;
     }
   ];
+  boot.zswap = {
+    enable = true;
+    compressor = "zstd";
+    maxPoolPercent = 25;
+    shrinkerEnabled = true;
+    dynamicSwap = true;
+  };
+  services.fstrim.enable = true;
+  systemd.services.fstrim.serviceConfig.ExecStart = [
+    ""
+    "${pkgs.util-linux}/bin/fstrim --verbose --quiet-unsupported /persist"
+  ];
+  systemd.services.vps-swap = lib.mkIf (!config.boot.isContainer) {
+    description = "Size and initialise the persistent swapfile";
+    wantedBy = [ "swap.target" ];
+    before = [
+      "persist-swapfile.swap"
+      "swap.target"
+    ];
+    unitConfig = {
+      ConditionPathIsMountPoint = "/persist";
+      RequiresMountsFor = "/persist";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      UMask = "0077";
+      ExecStart = "${swap}/bin/vps-swap";
+    };
+  };
+  systemd.services.vps-mthp = lib.mkIf (!config.boot.isContainer) {
+    description = "Enable 64 kB multi-size THP on hosts with at least 8 GiB RAM";
+    wantedBy = [ "multi-user.target" ];
+    unitConfig = {
+      ConditionMemory = ">=8G";
+      ConditionPathExists = "/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${mthp}/bin/vps-mthp";
+    };
+  };
 
   # --- /etc is a read-only image, accounts come from here only ---
   system.etc.overlay = {
@@ -265,10 +359,36 @@ in
   };
 
   # --- speed ---
+  powerManagement.cpuFreqGovernor = lib.mkDefault "performance";
   boot.kernel.sysctl = {
     "net.core.default_qdisc" = "fq";
     "net.ipv4.tcp_congestion_control" = "bbr";
     "vm.swappiness" = 60;
+    "vm.page-cluster" = 0;
+    "vm.vfs_cache_pressure" = 50;
+    "vm.dirty_background_bytes" = 67108864;
+    "vm.dirty_bytes" = 268435456;
+    "net.ipv4.tcp_wmem" = "4096 65536 16777216";
+    "net.core.rmem_max" = 16777216;
+    "net.core.wmem_max" = 16777216;
+    "net.ipv4.tcp_mtu_probing" = 1;
+    "net.ipv4.tcp_notsent_lowat" = 131072;
+    "kernel.kptr_restrict" = 2;
+    "kernel.dmesg_restrict" = 1;
+    "kernel.unprivileged_bpf_disabled" = 1;
+    "net.core.bpf_jit_harden" = 2;
+    "kernel.yama.ptrace_scope" = 1;
+    "fs.protected_fifos" = 2;
+    "fs.protected_regular" = 2;
+    "net.ipv4.conf.all.rp_filter" = 2;
+    "net.ipv4.conf.default.rp_filter" = 2;
+    "net.ipv4.conf.all.accept_redirects" = 0;
+    "net.ipv4.conf.default.accept_redirects" = 0;
+    "net.ipv6.conf.all.accept_redirects" = 0;
+    "net.ipv6.conf.default.accept_redirects" = 0;
+    "net.ipv4.conf.all.send_redirects" = 0;
+    "net.ipv4.conf.default.send_redirects" = 0;
+    "net.ipv4.tcp_syncookies" = 1;
     "fs.inotify.max_user_watches" = 1048576;
     "net.ipv4.ip_unprivileged_port_start" = 80;
   };

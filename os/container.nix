@@ -17,6 +17,7 @@
     ];
   };
   boot.isContainer = true;
+  boot.zswap.enable = lib.mkForce false;
   boot.loader.external.enable = lib.mkForce false;
   preservation.enable = lib.mkForce false;
   swapDevices = lib.mkForce [ ];

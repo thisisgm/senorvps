@@ -103,8 +103,8 @@ if g6: print(f"\n[Route]\nGateway={g6}\nGatewayOnLink=yes")
 if g4: print(f"\n[Route]\nGateway={g4}\nGatewayOnLink=yes")
 P
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
-sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2"; }
-params="rd.systemd.mount-extra=$(sub /sysroot/nix nix) rd.systemd.mount-extra=$(sub /sysroot/persist nixos) systemd.mount-extra=UUID=$uuid:/run/vps/disk:ext4"
+sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }
+params="rd.systemd.mount-extra=$(sub /sysroot/nix nix) rd.systemd.mount-extra=$(sub /sysroot/persist nixos) systemd.mount-extra=UUID=$uuid:/run/vps/disk:ext4:noatime"
 if [ "$(findmnt -no TARGET --target /boot/grub | head -1)" != / ]; then
   mountpoint -q /run/vps/disk/boot || mount --bind /boot /run/vps/disk/boot
   params="$params systemd.mount-extra=UUID=$bootuuid:/run/vps/disk/boot:$bootfs"
