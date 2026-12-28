@@ -822,9 +822,13 @@ check_disk_space() {
 }
 
 apt_update() {
-  local attempt
+  local attempt output status
   for ((attempt = 1; attempt <= 30; attempt++)); do
-    if apt-get -o APT::Update::Error-Mode=any update -qq; then return 0; fi
+    status=0
+    output=$(LC_ALL=C apt-get update -qq 2>&1) || status=$?
+    if [ -n "$output" ]; then printf '%s\n' "$output" >&2; fi
+    if [ "$status" -eq 0 ]; then return 0; fi
+    [[ $output == *"Could not get lock"* ]] || die "apt-get update failed"
     if [ "$attempt" -lt 30 ]; then sleep 10; fi
   done
   die "apt-get update failed after 30 attempts. Check the apt output, then retry."
@@ -1033,7 +1037,7 @@ for address in node.get("TailscaleIPs") or status.get("TailscaleIPs") or []:
     if not candidate.is_unspecified:
         ip = str(candidate)
         break
-dns = (node.get("DNSName") or "").removesuffix(".")
+dns = (node.get("DNSName") or "").rstrip(".")
 label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if len(dns) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*", dns):
     dns = ""
@@ -1229,6 +1233,7 @@ direct_install() {
   if [ ! -e /persist ]; then ln -sfn /nixos /persist; fi
   rm -f /nixos/vps/disk.env
   cp -- "$toml_src" /nixos/vps/server.toml || die "cannot copy server.toml: stop"
+  (umask 077; printf '%s\n' "$flake_ref" > /nixos/vps/flake-ref) || die "cannot save the flake reference"
   if [ -n "$release_key" ]; then
     printf '%s\n' "$release_key" > /nixos/vps/release.pub
     chmod 0644 /nixos/vps/release.pub
@@ -1711,9 +1716,13 @@ main() {
       if [ "${actual_sha256:0:16}" != "$recorded_sha" ]; then
         step "server.toml changed since the staged build. Rebuilding with the updated settings."
         server_toml_file=$staged_toml
+        if [ -f /nixos/vps/flake-ref ]; then
+          flake_ref=$(cat /nixos/vps/flake-ref) || die "cannot read the saved flake reference"
+          [[ -n $flake_ref && $flake_ref != *[[:space:]]* ]] || die "invalid saved flake reference"
+        fi
         if [ -r /nixos/vps/release.pub ]; then release_key=$(cat /nixos/vps/release.pub); fi
       elif [ "$assume_yes" -eq 0 ]; then
-        ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to change settings)" true
+        ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to start over; to keep other settings, edit /nixos/vps/server.toml and rerun)" true
         if [ "$reply_bool" = true ]; then
           ensure_prereqs python3 ssh-keygen grub-editenv pgrep
           validate_toml_file "$staged_toml"

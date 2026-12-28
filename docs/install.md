@@ -16,7 +16,7 @@ findmnt -no SOURCE,FSTYPE /
 findmnt -no SOURCE,FSTYPE --target /boot/grub
 lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS
 df -h /
-test -r /boot/grub/grub.cfg && test -s /boot/grub/grub.cfg
+sudo grep -n 'custom\.cfg' /boot/grub/grub.cfg
 ```
 
 ## Run the wizard

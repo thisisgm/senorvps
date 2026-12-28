@@ -121,7 +121,7 @@ for address in node.get("TailscaleIPs") or status.get("TailscaleIPs") or []:
     if not candidate.is_unspecified:
         ip = str(candidate)
         break
-dns = (node.get("DNSName") or "").removesuffix(".")
+dns = (node.get("DNSName") or "").rstrip(".")
 label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if len(dns) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*", dns):
     dns = ""
@@ -307,9 +307,13 @@ ensure_prereqs() {
 }
 
 apt_update() {
-  local attempt
+  local attempt output status
   for ((attempt = 1; attempt <= 30; attempt++)); do
-    if apt-get -o APT::Update::Error-Mode=any update -qq; then return 0; fi
+    status=0
+    output=$(LC_ALL=C apt-get update -qq 2>&1) || status=$?
+    if [ -n "$output" ]; then printf '%s\n' "$output" >&2; fi
+    if [ "$status" -eq 0 ]; then return 0; fi
+    [[ $output == *"Could not get lock"* ]] || die "apt-get update failed"
     if [ "$attempt" -lt 30 ]; then sleep 10; fi
   done
   die "apt-get update failed after 30 attempts. Check the apt output, then retry."
