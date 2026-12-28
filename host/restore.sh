@@ -43,14 +43,17 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
     case "$parent_real/" in "$home_real"/*) ;; *) echo "unsafe database parent: stop" >&2; exit 1 ;; esac
     [ ! -L "$dest" ] || { echo "unsafe database destination: stop" >&2; exit 1; }
     tmp="$dest.restore.$$"
-    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- install -m 600 -- "$c/$n" "$tmp" ||
-       ! setpriv --reuid=1000 --regid=1000 --clear-groups -- mv -f -- "$tmp" "$dest"; then
+    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- install -T -m 600 -- "$c/$n" "$tmp" ||
+       ! setpriv --reuid=1000 --regid=1000 --clear-groups -- mv -fT -- "$tmp" "$dest"; then
       setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$tmp" 2>/dev/null || true
       echo "warning: cannot restore database $dest" >&2
       db_failed=1
       continue
     fi
-    setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm"
+    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm"; then
+      echo "warning: cannot remove sidecars for $dest" >&2
+      db_failed=1
+    fi
   done < "$c/index"
 fi
 mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$pw" > /nixos/vps/secrets/backup-key)

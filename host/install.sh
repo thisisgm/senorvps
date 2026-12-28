@@ -47,33 +47,49 @@ step "copy network settings"
 python3 - > /nixos/vps/network/10-uplink.network <<'P'
 import json, os, subprocess as s, sys
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
-def gw(r):
-    if not r: return None
-    if r.get("gateway"): return r["gateway"]
-    for n in r.get("nexthops", []):
-        if n.get("gateway"): return n["gateway"]
-    return None
-def route_dev(r):
-    if not r: return None
-    if r.get("dev"): return r["dev"]
-    for h in r.get("nexthops", []):
-        if h.get("dev"): return h["dev"]
-    return None
+def route_hop(r, want_dev=None, need_gw=True):
+    if not r:
+        return None, None
+    hops = r.get("nexthops") or [r]
+    for h in hops:
+        d = h.get("dev") or r.get("dev")
+        g = h.get("gateway") or (r.get("gateway") if h is r else None)
+        if not d or (want_dev and d != want_dev):
+            continue
+        if need_gw and not g:
+            continue
+        return d, g
+    return None, None
 rs4=ip("-4","route","show","default"); rs6=ip("-6","route","show","default")
 r4=rs4[0] if rs4 else None
-r6=rs6[0] if rs6 else None
-dev=route_dev(r4) if r4 else route_dev(r6)
-if not dev: raise SystemExit("no default route found: stop")
-r6=next((r for r in rs6 if route_dev(r)==dev), None)
-ra=bool(r6 and r6.get("protocol")=="ra")
-g4=gw(r4); g6=None if ra else gw(r6)
-if r4 and not g4:
-    print("IPv4 default route has no gateway: stop", file=sys.stderr)
-    sys.exit(1)
-if r6 and not ra and not g6:
-    print("IPv6 default route has no gateway: stop", file=sys.stderr)
-    sys.exit(1)
-if not r4 and not r6:
+dev=g4=g6=None; ra=False
+if r4:
+    dev,g4=route_hop(r4, need_gw=True)
+    if not dev:
+        print("no usable IPv4 default route gateway: stop", file=sys.stderr)
+        sys.exit(1)
+    for r in rs6:
+        if not route_hop(r, want_dev=dev, need_gw=False)[0]:
+            continue
+        if r.get("protocol")=="ra":
+            ra=True
+        else:
+            _,g6=route_hop(r, want_dev=dev, need_gw=True)
+            if not g6:
+                print("IPv6 default route has no gateway: stop", file=sys.stderr)
+                sys.exit(1)
+        break
+else:
+    for r in rs6:
+        dra=r.get("protocol")=="ra"
+        d,g=route_hop(r, need_gw=not dra)
+        if d:
+            dev,g6,ra=d,g,dra
+            break
+    if rs6 and not dev:
+        print("no usable IPv6 default route gateway: stop", file=sys.stderr)
+        sys.exit(1)
+if not dev:
     print("no default route found: stop", file=sys.stderr)
     sys.exit(1)
 l=ip("addr","show","dev",dev)[0]
