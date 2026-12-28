@@ -29,3 +29,7 @@ One declared Nix system for a rented server that runs T3 Code. The agents on it 
 If this saved you an afternoon, you can
 [sponsor me on GitHub](https://github.com/sponsors/thisisgm) or
 [buy me a coffee](https://buymeacoffee.com/thisisgm).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
