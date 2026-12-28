@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 On minimal Debian as `root`, run `apt-get update && apt-get install -y curl`, then use `| bash` in the command above.
 
-The wizard asks for a server name, admin SSH keys, and confirmation. The installer defaults to the [signed public channel](https://releases.thisisgm.com) for fast binary installs and automatic daily kernel and tool updates. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options.
+The wizard asks for a server name, admin SSH keys, and confirmation. Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options.
 
 1. Check that the server has joined your tailnet, reboot, and connect with `ssh admin@<tailscale-ip>`.
 2. Run `sudo vps-confirm` before the trial expires. It also sets up HTTPS for T3 Code when Tailscale is already connected. If the trial rolls back, rerun the installer on the old OS and accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.
@@ -42,7 +42,7 @@ The wizard asks for a server name, admin SSH keys, and confirmation. The install
 - **Faster CLI tools.** Blood `diff` (30.5x), `wc` (24.6x), `sort` (7.8x), `jq` (2.6x), and `fd` (2.5x) ran faster than t3OS 0.0.8 in tests. The system also includes static `cc-front` and optional PGO GCC.
 - **Fewer shell calls and live crash alerts.** In a Release 32 test against t3OS 0.0.8, three agents used 60% fewer shell calls and about 46% fewer estimated tokens (about 40% net including MCP setup). `senormcp` flags OOM kills, failed units, low disk, and rollbacks.
 - **Secrets stay out of Git.** `secretspec 0.22.0` works with T3 Code's masked `request_secret` flow.
-- **Automatic recovery.** Optional signed daily updates defer disruptive restarts until active T3 runs finish or the deadline expires (7 days normal, 24 hours urgent). Bad SSH switches and failed boots roll back automatically. Restic backups run nightly when configured.
+- **Automatic recovery.** Updates defer disruptive restarts until active T3 runs finish or the deadline expires (7 days normal, 24 hours urgent). Bad SSH switches and failed boots roll back automatically. Restic backups run nightly when configured.
 
 ## Architecture
 

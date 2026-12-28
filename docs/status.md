@@ -4,6 +4,8 @@
 
 One command turns a supported Ubuntu or Debian VPS into a NixOS host for T3 Code. SSH and T3 Code's HTTPS service run over Tailscale. The host handles memory and disk maintenance, with signed updates and encrypted backups when configured. Agents use familiar Linux tools inside their own filesystem.
 
+The public signed channel for x86_64 and ARM64 is live at `https://releases.thisisgm.com` and enabled by default for fresh direct installs through `install.sh`.
+
 ## Proven on a rented server
 
 Release 20: install, trial start, way back, updates with and without a restart, backup, restore into an empty folder, security 21 of 21,
@@ -88,7 +90,6 @@ Release 31 and Release 32 full battery proof on the Hetzner CPX32 test server:
 ## Still to do
 
 - Run a fresh install and boot on live ARM64 hardware. The flake and installer support ARM64.
-- Publish a release tag and public update channel when ready.
 
 ## Not better than t3OS yet
 

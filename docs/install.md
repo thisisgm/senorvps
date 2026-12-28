@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, the first T3 Code version, the update channel, backups, or fleet settings. Enter `clear` at the T3 Code version prompt to install the latest version.
 
-Fresh direct installs default to the [signed public channel](https://releases.thisisgm.com) for fast binary installs and automatic daily kernel and tool updates. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
+Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
 
 At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
 
@@ -60,7 +60,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The installer uses the pinned Minisign key for the public channel in a supplied TOML file. For a custom channel, pass its Minisign public key with `--release-key` on the actual direct install. Restore generates its own temporary bootstrap configuration and uses the snapshot's `server.toml`. Do not combine `--restore` with `--server-toml`.
+Set `SERVER_NAME` and the two file variables first and inspect the preview before running the last command. `--dry-run` writes the TOML preview without requiring root, provisioning the system, or joining Tailscale. It checks installer fields. The build checks the full [server.toml schema](../AGENTS.md#servertoml-rules). The installer uses the pinned Minisign key for the public channel in a supplied TOML file. For a custom channel, pass the matching URL with `--channel` and its Minisign public key with `--release-key` on the actual direct install. Restore generates its own temporary bootstrap configuration and uses the snapshot's `server.toml`. Do not combine `--restore` with `--server-toml`.
 
 ## Flags
 
@@ -75,8 +75,8 @@ These are the options for the top-level [install.sh](../install.sh). Value-takin
 | `--agent-root` | Lets agents use `sudo` as root. Default is off. |
 | `--t3-first <version>`, `--t3-version <version>` | Sets `agents.t3_first`. A version pins the first install. An empty value (`""`) installs the latest T3 Code release. T3 Code updates itself after that. |
 | `--channel <url>` | Sets the release channel URL. Defaults to `https://releases.thisisgm.com` for fresh direct installs. Use `""` to opt out. Use HTTPS for public channels. Plain HTTP is allowed only for local or private lab addresses. File URLs are also supported. |
-| `--channel-key <key>` | Sets the channel's public Nix cache key in generated TOML. If repeated, only the last value is kept. |
-| `--release-key <key>` | Saves the public Minisign verification key for direct installs with a channel. |
+| `--channel-key <key>` | Sets the channel's public Nix cache key in generated TOML. Requires a nonempty `--channel` or the channel inferred from `--pub`. If repeated, only the last value is kept. |
+| `--release-key <key>` | Saves the public Minisign verification key for direct installs. Requires a nonempty `--channel` matching any supplied TOML. |
 | `--backup-to <repo>` | Sets an optional restic repository URL or path. Use a location without spaces or credentials. |
 | `--fleet-slot <0..6>` | Sets the fleet's maintenance slot. Default `0`. |
 | `--fleet-peers <csv>` | Sets the comma-separated peer list. See [fleet setup](fleet.md#configure-each-host). |
@@ -133,6 +133,8 @@ The wrapper checks the digest before executing the packed script. That script ca
 5. After confirming the new system and backing up anything you need from the old one, run `sudo vps-finish` to reclaim disk space. It deletes the old OS files. It prompts before cleanup, and requires `--yes` without a terminal.
 
 GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
+
+When switching a staged install to a different custom channel, pass the edited file with `--server-toml`, the matching URL with `--channel`, and the new channel's Minisign public key with `--release-key`.
 
 ## Add updates or backups later
 

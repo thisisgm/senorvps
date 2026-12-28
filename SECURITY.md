@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-We support the latest signed release from `main`, published at [releases.thisisgm.com](https://releases.thisisgm.com).
+We support the latest signed release from `main`, published at `https://releases.thisisgm.com`.
 
 ## Report a vulnerability
 

@@ -444,6 +444,7 @@ channel_re='^$|^(https?|file)://[^[:space:]@?'"'"'"]+$'
 default_channel='https://releases.thisisgm.com'
 default_channel_key='senorvps-1:CsEUyKqcvyMugphCT1wvdimKbPkAhJmCioUbxFfckCo='
 default_release_key='RWR1fkcjqqXrhyvJmek8XqPjdnDdVlIK287aSUy2Vqyf6WjdTY/C1MDF'
+staged_channel_file=/nixos/vps/update/channel
 nix_installer_url='https://releases.nixos.org/nix/nix-2.36.1/install'
 nix_installer_sha256='70747cfedea7aa9306e0aed7344736d95602c7c85578a2d4b5f23e9a3f1bcd36'
 t3_re='^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$'
@@ -1149,6 +1150,22 @@ try:
 except (OSError, ValueError) as exc:
     bad("cannot parse TOML: " + str(exc))
 
+def read_updates():
+    updates = data.get("updates", {})
+    if not isinstance(updates, dict):
+        bad("updates must be a table")
+    channel = updates.get("channel", "")
+    try:
+        validate_channel(channel)
+    except ValueError as exc:
+        bad(str(exc))
+    keys = updates.get("keys", [])
+    if not isinstance(keys, list) or any(
+        not isinstance(key, str) or not re.fullmatch(r"""[^\s'"\x00]+""", key) for key in keys
+    ):
+        bad("updates.keys is invalid")
+    return channel, keys
+
 if check == "has-string":
     section, key = args
     table = data.get(section, {})
@@ -1159,7 +1176,15 @@ if check == "name":
     print(data.get("name", ""))
     sys.exit(0)
 
-for table in ("admin", "agents", "updates", "backup", "fleet", "hosts"):
+if check == "cache":
+    # The restore bootstrap uses a placeholder SSH key until the snapshot is restored.
+    channel, ukeys = read_updates()
+    if channel and ukeys:
+        print(channel)
+        print(" ".join(ukeys))
+    sys.exit(0)
+
+for table in ("admin", "agents", "backup", "fleet", "hosts"):
     if table in data and not isinstance(data[table], dict):
         bad(f"{table} must be a table")
 
@@ -1182,15 +1207,7 @@ if not isinstance(root, bool):
 t3 = agents.get("t3_first", "")
 if not isinstance(t3, str) or not re.fullmatch(r"|[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*", t3):
     bad("agents.t3_first is invalid")
-updates = data.get("updates", {})
-channel = updates.get("channel", "")
-ukeys = updates.get("keys", [])
-try:
-    validate_channel(channel)
-except ValueError as exc:
-    bad(str(exc))
-if not isinstance(ukeys, list) or any((not isinstance(k, str)) or "\n" in k or "\r" in k for k in ukeys):
-    bad("updates.keys is invalid")
+channel, ukeys = read_updates()
 if channel and not ukeys:
     bad("updates.channel requires at least one public key in updates.keys")
 backup = data.get("backup", {})
@@ -1232,12 +1249,7 @@ for peer in fpeers:
     if not valid_peer(peer):
         bad(f"fleet.peers contains an invalid peer: {peer!r}")
 
-if check == "cache":
-    if channel and ukeys:
-        print(channel)
-        print(" ".join(ukeys))
-else:
-    print(channel)
+print(channel)
 PY
 }
 
@@ -1274,19 +1286,27 @@ toml_has_string() {
 toml_has_backup() { toml_has_string "$1" backup to; }
 
 validate_toml_file() {
-  local file=$1 require_release_key=${2:-0} config_channel
+  local file=$1 require_release_key=${2:-0} staged_rebuild=${3:-0} saved_channel
   [ -r "$file" ] || die "server.toml is not readable: $file"
   if ! command -v python3 >/dev/null 2>&1; then
     toml_validation_deferred=1
     return 0
   fi
   config_channel=$(check_toml_file "$file" validate) || die "server.toml validation failed: $file"
+  if [ "$release_key_explicit" -eq 1 ] && [ -n "$server_toml_file" ] && [ "$channel" != "$config_channel" ]; then
+    die "--release-key channel must match updates.channel in server.toml"
+  fi
   if [ "$require_release_key" -eq 1 ] && [ -n "$config_channel" ]; then
     if [ "$config_channel" = "$default_channel" ] && [ "$release_key_explicit" -eq 0 ]; then
       release_key=$default_release_key
-    else
-      die "updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases"
+    elif [ "$staged_rebuild" -eq 1 ] && [ -r "$staged_channel_file" ] && [ -r /nixos/vps/release.pub ]; then
+      saved_channel=$(cat "$staged_channel_file") || die "cannot read the saved update channel"
+      if [ "$config_channel" = "$saved_channel" ]; then
+        release_key=$(cat /nixos/vps/release.pub) || die "cannot read the saved release public key"
+      fi
     fi
+    [ -n "$release_key" ] || die "updates.channel requires --release-key <minisign-pubkey> so vps-update can verify releases"
+    valid_token "$release_key" || die "invalid release public key"
   fi
 }
 
@@ -1904,6 +1924,17 @@ arm_trial() {
   post_install_summary "$backup_configured"
 }
 
+stage_channel() {
+  # Invalidate the saved association before changing the key.
+  rm -f -- "$staged_channel_file" || die "cannot clear the saved update channel"
+  if [ -z "$config_channel" ]; then
+    rm -f /nixos/vps/release.pub || die "cannot clear the saved release public key"
+  elif [ -n "$release_key" ]; then
+    install -m 0644 /dev/stdin /nixos/vps/release.pub <<< "$release_key" || die "cannot save the release public key"
+  fi
+  install -m 0600 /dev/stdin "$staged_channel_file" <<< "$config_channel" || die "cannot save the update channel"
+}
+
 direct_install() {
   local sys built_sys toml_before toml_after mid keydir
   step "prepare Nix"
@@ -1918,10 +1949,7 @@ direct_install() {
   rm -f /nixos/vps/disk.env
   cp -- "$toml_src" /nixos/vps/server.toml || die "cannot copy server.toml: stop"
   (umask 077; printf '%s\n' "$flake_ref" > /nixos/vps/flake-ref) || die "cannot save the flake reference"
-  if [ -n "$release_key" ]; then
-    printf '%s\n' "$release_key" > /nixos/vps/release.pub
-    chmod 0644 /nixos/vps/release.pub
-  fi
+  stage_channel
   mid=
   if [ -r /etc/machine-id ]; then mid=$(tr -d '\n' < /etc/machine-id); fi
   if [ -z "$mid" ] && [ -r /nixos/etc/machine-id ]; then mid=$(tr -d '\n' < /nixos/etc/machine-id); fi
@@ -1968,6 +1996,9 @@ direct_install() {
       ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
       ln -sfn system-1-link /nix/var/nix/profiles/system
     fi
+    # Prefer the snapshot's key. An explicit fallback must match the restored channel.
+    if [ "$config_channel" != "$channel" ] || [ -s /nixos/vps/release.pub ]; then release_key=; fi
+    stage_channel
     toml_before=$toml_after
   fi
   printf '%s\n' "${toml_before:0:16}" > /nixos/vps/update/toml
@@ -2137,6 +2168,7 @@ main() {
   channel=
   channel_explicit=0
   channel_key=
+  channel_key_explicit=0
   release_key=
   release_key_explicit=0
   backup_to=
@@ -2187,6 +2219,7 @@ main() {
   trap 'exit 143' TERM
   local actual_sha256 key_val pub_installer require_release_key staged_profile recorded_sha
   local staged_toml=/nixos/vps/server.toml staged_digest=/nixos/vps/update/toml
+  local staged_rebuild=0 config_channel=
   local delegate_args=()
 
   if [[ -v VPS_NAME || -v VPS_TIMEZONE || -v VPS_SSH_KEYS_FILE || -n "$pub" ]]; then
@@ -2257,10 +2290,10 @@ main() {
       --channel=*) channel=${1#*=}; channel_explicit=1; shift ;;
       --channel-key)
         [ $# -ge 2 ] || die "--channel-key needs a value"
-        channel_key=$2
+        channel_key=$2; channel_key_explicit=1
         shift 2
         ;;
-      --channel-key=*) channel_key=${1#*=}; shift ;;
+      --channel-key=*) channel_key=${1#*=}; channel_key_explicit=1; shift ;;
       --release-key)
         [ $# -ge 2 ] || die "--release-key needs a value"
         release_key=$2; release_key_explicit=1
@@ -2364,6 +2397,13 @@ main() {
     esac
   done
 
+  if [ -z "$channel" ] && {
+    [ "$release_key_explicit" -eq 1 ] ||
+      { [ "$channel_key_explicit" -eq 1 ] && { [ -z "$pub" ] || [ "$channel_explicit" -eq 1 ]; }; }
+  }; then
+    die "--channel-key and --release-key require --channel"
+  fi
+
   setup_input
 
   if [ -n "${VPS_SSH_KEYS_FILE:-}" ]; then
@@ -2411,11 +2451,11 @@ main() {
       if [ "${actual_sha256:0:16}" != "$recorded_sha" ]; then
         step "server.toml changed since the staged build. Rebuilding with the updated settings."
         server_toml_file=$staged_toml
+        staged_rebuild=1
         if [ -f /nixos/vps/flake-ref ]; then
           flake_ref=$(cat /nixos/vps/flake-ref) || die "cannot read the saved flake reference"
           [[ -n $flake_ref && $flake_ref != *[[:space:]]* ]] || die "invalid saved flake reference"
         fi
-        if [ -r /nixos/vps/release.pub ]; then release_key=$(cat /nixos/vps/release.pub); fi
       elif [ -s /nixos/vps/disk.env ] && [ "$assume_yes" -eq 0 ]; then
         ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to start over; to keep other settings, edit /nixos/vps/server.toml and rerun)" true
         if [ "$reply_bool" = true ]; then
@@ -2444,9 +2484,6 @@ main() {
   else
     if [ "$channel_explicit" -eq 0 ]; then
       if [ -n "$pub" ]; then channel="${pub%/}/channel"; else channel=$default_channel; fi
-    elif [ -z "$channel" ]; then
-      channel_key=
-      release_key=
     fi
     if [ -z "$pub" ] && [ "$channel" = "$default_channel" ]; then
       channel_key=${channel_key:-$default_channel_key}
@@ -2477,8 +2514,6 @@ main() {
       validate_channel "$channel" || die "$channel_error"
       [ -n "$channel_key" ] || die "updates.channel requires at least one public key in updates.keys"
       valid_token "$channel_key" || die "invalid channel public key"
-    else
-      if [ -n "$channel_key" ] || [ -n "$release_key" ]; then die "--channel-key and --release-key require --channel"; fi
     fi
     if [[ $backup_to =~ $backup_credentials_re ]]; then
       die "backup.to must be free of passwords and query strings. Put credentials in /persist/vps/secrets/backup.env."
@@ -2495,7 +2530,7 @@ main() {
   fi
   require_release_key=0
   if [ -z "$pub" ] && [ -z "$dry_run" ] && [ -z "$release_key" ]; then require_release_key=1; fi
-  if [ -z "$restore_repo" ]; then validate_toml_file "$toml_src" "$require_release_key"; fi
+  if [ -z "$restore_repo" ]; then validate_toml_file "$toml_src" "$require_release_key" "$staged_rebuild"; fi
 
   if [ -n "$dry_run" ]; then
     if ! command -v python3 >/dev/null 2>&1; then
@@ -2532,7 +2567,7 @@ main() {
   stop_heartbeat
   if [ "$toml_validation_deferred" -eq 1 ]; then
     command -v python3 >/dev/null 2>&1 || die "python3 is required to validate server.toml"
-    validate_toml_file "$toml_src" "$require_release_key"
+    validate_toml_file "$toml_src" "$require_release_key" "$staged_rebuild"
   fi
 
   if [ -n "$pub" ]; then

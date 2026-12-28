@@ -13,7 +13,7 @@ Keep a provider console open to watch the first reboot. The console is view-only
 
 ## Preview and install
 
-The interactive wizard asks for a server name, admin SSH keys, and confirmation. Fresh direct installs default to the [signed public channel](https://releases.thisisgm.com) for fast binary installs and automatic daily kernel and tool updates. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. On minimal Debian as `root` without `sudo` or `curl`, install `curl` and run the wizard directly:
+The interactive wizard asks for a server name, admin SSH keys, and confirmation. Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. On minimal Debian as `root` without `sudo` or `curl`, install `curl` and run the wizard directly:
 
 ```bash
 apt-get update && apt-get install -y curl
@@ -38,7 +38,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-For a custom update channel in direct mode, set its cache public key in TOML and pass its Minisign public key with `--release-key` on the real run. The installer supplies the pinned Minisign key for the public channel. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.
+For a custom update channel in direct mode, set its cache public key in TOML. Pass the matching URL with `--channel` and its Minisign public key with `--release-key` on the real run. The installer supplies the pinned Minisign key for the public channel. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.
 
 ## server.toml rules
 
@@ -53,7 +53,7 @@ Use only the settings below. Types and defaults come from [os/options.nix](os/op
 | `agents.t3_first` | String. `""` (default) installs the latest T3 Code release. Use `MAJOR.MINOR.PATCH` with optional alphanumeric suffix segments separated by dots or hyphens to pin the first install. T3 Code updates itself after that. |
 | `updates.window` | systemd calendar string, default `"04:00"`. |
 | `updates.channel` | HTTPS or file URL, or `""` to leave the channel off. The schema defaults to `""`. Fresh direct installs default to `https://releases.thisisgm.com`. The installers allow plain HTTP only for local or private lab addresses. A channel needs public cache keys and a separate Minisign public key. |
-| `updates.keys` | Array of single-line Nix cache public keys, default `[]`. At least one is required with a channel. |
+| `updates.keys` | Array of nonempty Nix cache public keys without whitespace, default `[]`. At least one is required with a channel. |
 | `updates.max_defer_days`, `updates.urgent_defer_hours`, `updates.tailscale_expiry_warn_days` | Positive integers. Defaults are `7`, `24`, and `14` respectively. |
 | `backup.at` | systemd calendar string, default `"03:30"`. |
 | `backup.to` | Single-line, credential-free restic repository URL or path. Default `""` leaves backups off. |
