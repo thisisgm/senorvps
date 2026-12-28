@@ -25,6 +25,21 @@ SUPPORTED_PROTOCOLS = (
 )
 DEFAULT_PROTOCOL = "2026-07-28"
 SERVER_INFO = {"name": "senormcp", "version": "1.0.0"}
+SERVER_INSTRUCTIONS = (
+    "Ubuntu-like Bash. Passwordless sudo, apt-get install, dpkg -i, "
+    "systemctl --user, /etc/systemd/system. Preinstalled, no which or "
+    "server_info probe: rg fd sd ast-grep tokei delta gh lazygit git "
+    "shellcheck hyperfine just; jq yq sort diff wc sqlite3 pdftotext "
+    "(fast shims); vips (vips thumbnail) magick ffmpeg yt-dlp pigz; "
+    "node pnpm bun python3 uv go cargo rustc gcc g++ mold kache docker "
+    "podman docker-compose; agent-browser (agent-browser skills get "
+    "core), Playwright (channel: \"chrome\"), desktop MCP (screen_info "
+    "first for logins). Persistent background jobs: systemd-run --user "
+    "-d --unit=<name> --expand-environment=no <cmd>. Load skills only "
+    "when relevant: senorvps-environment, senorvps-browser-and-screens, "
+    "senorvps-services-and-databases. server_info only for live RAM, "
+    "disk, CPU count, release version."
+)
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
@@ -36,27 +51,44 @@ TOOL_NAMES = (
     "ast-grep",
     "jq",
     "yq",
+    "sort",
+    "diff",
+    "wc",
     "delta",
     "just",
     "tokei",
     "vips",
+    "magick",
+    "ffmpeg",
+    "pdftotext",
+    "yt-dlp",
     "pigz",
+    "sqlite3",
+    "shellcheck",
+    "hyperfine",
     "kache",
     "mold",
-    "uv",
-    "bun",
+    "gcc",
+    "g++",
+    "node",
     "pnpm",
+    "bun",
+    "python3",
+    "uv",
+    "go",
+    "cargo",
     "gh",
     "lazygit",
     "agent-browser",
     "docker",
-    "gcc",
+    "docker-compose",
+    "google-chrome",
 )
 
 TOOLS = [
     {
         "name": "server_info",
-        "description": "Report release, kernel, architecture, CPU, memory, zswap, disk free space, fast CLI tools on PATH, and available SenorVPS skills. Read-only and secret-free.",
+        "description": "Report live release, kernel, architecture, CPU count, free memory, zswap, disk space, and present tools. Call only when you need live resource headroom or release version; preinstalled tools are already listed in server instructions.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -65,7 +97,7 @@ TOOLS = [
     },
     {
         "name": "skill_list",
-        "description": "List installed SenorVPS skills with name, URI, and description.",
+        "description": "List installed SenorVPS skills (senorvps-environment, senorvps-browser-and-screens, senorvps-services-and-databases). Usually unnecessary when you already know the skill name for skill_read.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -74,7 +106,7 @@ TOOLS = [
     },
     {
         "name": "skill_read",
-        "description": "Read the SKILL.md content for one installed SenorVPS skill.",
+        "description": "Read SKILL.md for a SenorVPS skill: senorvps-environment, senorvps-browser-and-screens, or senorvps-services-and-databases.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -552,11 +584,7 @@ def _cpu_count():
 
 def server_info(catalog):
     uname = os.uname()
-    tools = {}
-    for name in TOOL_NAMES:
-        path = shutil.which(name)
-        if path:
-            tools[name] = path
+    tools = sorted(name for name in TOOL_NAMES if shutil.which(name))
     info = {
         "release": _read_text_file("/etc/vps/release", limit=256),
         "kernel": uname.release,
@@ -673,12 +701,14 @@ def dispatch(method, params, catalog):
             "protocolVersion": protocol,
             "capabilities": _server_capabilities(),
             "serverInfo": dict(SERVER_INFO),
+            "instructions": SERVER_INSTRUCTIONS,
         }
     if method == "server/discover":
         return {
             "resultType": "complete",
             "supportedVersions": list(SUPPORTED_PROTOCOLS),
             "capabilities": _server_capabilities(),
+            "instructions": SERVER_INSTRUCTIONS,
             "_meta": {
                 "io.modelcontextprotocol/serverInfo": dict(SERVER_INFO),
             },

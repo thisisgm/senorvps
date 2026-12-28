@@ -165,6 +165,26 @@ stdenvNoCC.mkDerivation {
     assert "resources" in caps and "tools" in caps, caps
     skill_cap = caps["extensions"]["io.modelcontextprotocol/skills"]
     assert skill_cap["directoryRead"] is False, caps
+    required_terms = (
+        "rg",
+        "ast-grep",
+        "vips",
+        "mold",
+        "tokei",
+        "agent-browser",
+        "senorvps-environment",
+    )
+    for label, payload in (
+        ("server/discover", discover),
+        ("initialize", init["result"]),
+    ):
+        instructions = payload.get("instructions")
+        assert isinstance(instructions, str) and instructions.strip(), (
+            label,
+            instructions,
+        )
+        for term in required_terms:
+            assert term in instructions, (label, term, instructions)
 
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     proc.stdin.write("\n")
@@ -299,6 +319,9 @@ stdenvNoCC.mkDerivation {
     for key in ("release", "kernel", "arch", "nproc", "memory", "disk", "tools", "skills"):
         assert key in info, (key, info)
     assert info["skills"] == expected, info["skills"]
+    assert isinstance(info["tools"], list), info["tools"]
+    assert all(isinstance(item, str) for item in info["tools"]), info["tools"]
+    assert info["tools"] == sorted(info["tools"]), info["tools"]
 
     list_reply = rpc("tools/call", {"name": "skill_list", "arguments": {}})
     assert list_reply["result"]["resultType"] == "complete", list_reply
@@ -432,6 +455,9 @@ stdenvNoCC.mkDerivation {
     description = "Read-only MCP server for SenorVPS skills and server information";
     license = lib.licenses.mit;
     mainProgram = "senormcp";
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ];
   };
 }

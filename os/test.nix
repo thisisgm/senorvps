@@ -27,7 +27,7 @@ pkgs.testers.runNixOSTest {
 
     server.wait_for_unit("multi-user.target")
     with subtest("ordinary paths exist"):
-        server.succeed("test -x /bin/sh -a -x /usr/bin/env -a -e /usr/share/zoneinfo/UTC -a -e /usr/lib/x86_64-linux-gnu/libz.so.1")
+        server.succeed("test -x /bin/sh -a -x /usr/bin/env -a -e /usr/share/zoneinfo/UTC -a -e /usr/lib/${if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu"}/libz.so.1")
         assert "bash" in server.succeed("readlink -f /bin/sh"), "parts of Nix need Bash here"
     with subtest("agent tools"):
         server.wait_for_unit("agent-root.service")
@@ -67,6 +67,7 @@ pkgs.testers.runNixOSTest {
     assert discover["resultType"] == "complete", discover
     assert "2026-07-28" in discover["supportedVersions"], discover
     assert discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "senormcp", discover
+    assert isinstance(discover.get("instructions"), str) and discover["instructions"].strip(), discover
     assert discover["ttlMs"] == 300000 and discover["cacheScope"] == "public", discover
     dcaps = discover["capabilities"]
     assert dcaps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"] is False, dcaps
@@ -80,6 +81,7 @@ pkgs.testers.runNixOSTest {
     assert bad_skills["error"]["data"]["requested"] == "1900-01-01", bad_skills
     init = rpc(2, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
     assert init["result"]["protocolVersion"] == "2026-07-28", init
+    assert isinstance(init["result"].get("instructions"), str) and init["result"]["instructions"].strip(), init
     caps = init["result"]["capabilities"]
     assert "io.modelcontextprotocol/skills" in caps["extensions"], caps
     assert "resources" in caps and "tools" in caps, caps
@@ -110,6 +112,7 @@ pkgs.testers.runNixOSTest {
     assert info.get("isError") is not True, info
     payload = json.loads(info["content"][0]["text"])
     assert "senorvps-environment" in payload["skills"], payload
+    assert isinstance(payload["tools"], list), payload
     p.stdin.close()
     assert p.wait(timeout=10) == 0
     """

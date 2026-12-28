@@ -11,10 +11,11 @@ description: SenorVPS server environment, package installation, preinstalled fas
 - User services run under your account and survive server restarts. `systemctl --user` manages them; unit files live in `~/.config/systemd/user` (mapped to `/etc/systemd/system` for apt-installed units).
 
 ## Preinstalled fast tools
-- Search and rewrite: `rg`, `fd`, `sd`, `ast-grep`.
-- Data and text: `jq`, `yq`, `sort`, `diff`, `wc`, `delta`, `just`, `tokei`. Prefer the fast `jq`, `sort`, `diff`, and `wc` shims on PATH when their results match.
-- Images and archives: `vips` (for example `vips thumbnail in.jpg out.jpg 1200`), `pigz`.
-- Build and run: `kache`, `mold`, `gcc`, `g++`, `cargo`, `rustc`, `go`, `bun`, `pnpm`, `uv`, `gh`, `lazygit`.
+- Search, code and git: `rg`, `fd`, `sd`, `ast-grep`, `tokei`, `git`, `gh`, `lazygit`, `delta`, `just`, `shellcheck`, `hyperfine`.
+- Data and text: `jq`, `yq`, `sort`, `diff`, `wc`, `sqlite3`, `pdftotext`. Prefer the fast `jq`, `sort`, `diff`, and `wc` shims on PATH when their results match.
+- Images, media and archives: `vips` (for example `vips thumbnail in.jpg out.jpg 1200`), `magick`, `ffmpeg`, `yt-dlp`, `pigz`.
+- Build and run: `kache`, `mold`, `gcc`, `g++`, `cargo`, `rustc`, `go`, `node`, `pnpm`, `bun`, `python3`, `uv`.
+- Browser and screens: `agent-browser` (`agent-browser skills get core`), Playwright (`channel: "chrome"`), and the `desktop` MCP tools (`screen_info` first for logins).
 
 ## Long-running jobs
 - Work that must outlive a chat, such as a build or dev server:
@@ -22,7 +23,7 @@ description: SenorVPS server environment, package installation, preinstalled fas
 - T3 Code restarts at night for updates and stops processes you started outside user services.
 
 ## Containers and network
-- `docker` and `podman` both use Podman behind a compatibility front.
+- `docker`, `podman`, and `docker-compose` all use Podman behind a compatibility front.
 - Ports opened by user services are reachable from the user's tailnet, not from the internet.
 
 ## Boundaries
