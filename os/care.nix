@@ -127,7 +127,7 @@ let
       effective_urgent=$pending_urgent
       last=$(stat -c %Y last-reboot 2>/dev/null || echo 0)
       if [ "$effective_urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
-      if ! vps-t3-idle || ! flock -n /run/vps-t3-update.lock true; then
+      if ! vps-t3-idle; then
         now_ts=$(date +%s)
         [ -n "$pending" ] || pending=$now_ts
         echo "$pending $pending_urgent" > reboot-pending
@@ -135,6 +135,12 @@ let
         if [ "$pending_urgent" = true ]; then limit=$(( ${toString settings.updates.urgent_defer_hours} * 3600 )); else limit=$(( ${toString settings.updates.max_defer_days} * 86400 )); fi
         if [ "$elapsed" -lt "$limit" ]; then say "version $v needs restart: deferred while T3 is active"; exit 0; fi
         say "version $v needs restart: defer limit reached with T3 active"
+      fi
+      exec 7>/run/vps-t3-update.lock
+      if ! flock -n 7; then
+        [ -f reboot-pending ] || echo "$(date +%s) $effective_urgent" > reboot-pending
+        say "version $v needs restart: waiting for T3 maintenance to finish"
+        exit 0
       fi
       rm -f reboot-pending
       if [ "$old" != "$booted" ] && [ -e "$old/init" ]; then vps-boot "$old" current; fi
@@ -169,7 +175,7 @@ let
   t3Idle = sh "vps-t3-idle" ''
     db=/home/agent/.t3/userdata/statev2.sqlite
     [ -f "$db" ] || exit 0
-    if ! has=$(runuser -u agent -- sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_runs';" 2>/dev/null); then
+    if ! has=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='orchestration_v2_projection_runs';" 2>/dev/null); then
       exit 1
     fi
     case $has in
@@ -177,7 +183,7 @@ let
       0) exit 0 ;;
       *) exit 1 ;;
     esac
-    if ! active=$(runuser -u agent -- sqlite3 -readonly "$db" "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE status IN ('preparing','starting','running','waiting');" 2>/dev/null); then
+    if ! active=$(runuser -u agent -- sqlite3 -init /dev/null -readonly "$db" "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE status IN ('preparing','starting','running','waiting');" 2>/dev/null); then
       exit 1
     fi
     case $active in
@@ -251,7 +257,7 @@ let
       case $f in *$'\n'*) continue ;; esac
       n=$((n+1)); size=$(stat -c %s "$f" 2>/dev/null || echo 0); need=$(( 2 * size + 1073741824 )); free=$(avail)
       if [ -z "$free" ] || [ "$free" -lt "$need" ]; then echo "copy-databases: skipping $f: low disk space (need $need bytes, ''${free:-0} free)" >&2; continue; fi
-      if sqlite3 -readonly "$f" ".timeout 20000" ".backup $c/$n"; then echo "$n $f" >> "$c/index"; else rm -f "$c/$n"; echo "copy-databases: failed $f" >&2; fi
+      if sqlite3 -init /dev/null -readonly "$f" ".timeout 20000" ".backup $c/$n"; then echo "$n $f" >> "$c/index"; else rm -f "$c/$n"; echo "copy-databases: failed $f" >&2; fi
     done < <(find /home/agent -xdev \( -name node_modules -o -name .cache -o -name db-copy -o -path '/home/agent/.local/share/containers/storage/overlay*' \) -prune -o \( -name "*.sqlite" -o -name "*.db" -o -name "*.sqlite3" \) -type f -size +0 -print0 || true)
     # Consistent dumps of local databases when their clients are installed
     pg_up=0

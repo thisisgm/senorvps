@@ -293,7 +293,7 @@ let
       marker=$HOME/.t3/userdata/.senorvps-defaults-v1
       mkdir -p "$HOME/.t3/userdata"
       if [ ! -e "$marker" ]; then
-        if [ -s "$f" ] && ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+        if [ -s "$f" ] && ! jq -se 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
           echo "agent-t3: warning: $f is not a JSON object; leaving it unchanged" >&2
         else
           tmp=$(mktemp -p "$HOME/.t3/userdata")
