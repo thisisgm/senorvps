@@ -78,7 +78,7 @@ make_dirs() { # <file list or empty> <relative directory>
 }
 
 unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
-  local t pkg=${3:-} auto=0 d rel src dst list="" dest
+  local t pkg=${3:-} auto=0 d rel src dst list="" dest copy
   t=$(mktemp -d) || return 1
   if ! dpkg-deb -x "$1" "$t"; then chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
   [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
@@ -90,6 +90,8 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
     mkdir -p "$STATE/files"
     list=$(mktemp "$STATE/files/$pkg.list.XXXXXX") || { rm -rf -- "${t:?}"; return 1; }
   fi
+  copy=$t/.apt-copy-list
+  : > "$copy" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
   while IFS= read -r -d '' src; do
     rel=${src#"$t"/}
     case "/$rel" in */../* | */..) echo "E: refusing unsafe path in package: $rel" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1 ;; esac
@@ -99,14 +101,28 @@ unpack_deb() { # <file> [auto] [package name]: programs from .deb files run thro
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         [ "$auto" = 0 ] || continue
         if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
-        rm -f -- "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
       fi
-      cp -a -- "$src" "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
-      [ -z "$list" ] || printf 'f %s\n' "$rel" >> "$list"
+      printf '%s\0' "$rel" >> "$copy" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      [ -z "$list" ] || printf 'f %s\n' "$rel" >> "$list" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
     else
       make_dirs "$list" "$rel" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
     fi
   done < <((for d in usr opt srv; do [ ! -d "$t/$d" ] || find "$t/$d" -mindepth 1 -print0; done) | sort -z)
+  if [ -s "$copy" ]; then
+    while IFS= read -r -d '' rel; do
+      dst=/$rel
+      if [ -e "$dst" ] || [ -L "$dst" ]; then
+        if [ -d "$dst" ] && [ ! -L "$dst" ]; then echo "E: package file $rel conflicts with a directory" >&2; [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; fi
+        rm -f -- "$dst" || { [ -z "$list" ] || rm -f -- "$list"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf -- "${t:?}"; return 1; }
+      fi
+    done < "$copy"
+    if ! tar -C "$t" -cf - --no-recursion --null -T "$copy" | tar -C / -xf -; then
+      [ -z "$list" ] || rm -f -- "$list"
+      chmod -R u+w "$t" 2>/dev/null || true
+      rm -rf -- "${t:?}"
+      return 1
+    fi
+  fi
   chmod -R u+w "$t" 2>/dev/null || true
   rm -rf -- "${t:?}"
   if [ -n "$pkg" ]; then

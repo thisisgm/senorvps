@@ -90,39 +90,14 @@ let
     libpng
     libsecret
   ];
-  # /usr/bin/python3 and /usr/bin/node must exist for scripts that name them; they lead to the agent's own copy
-  homeShim =
-    name: fallback:
-    pkgs.writeShellScriptBin name ''
-      [ ! -x "$HOME/.local/share/node-shims/${name}" ] || exec "$HOME/.local/share/node-shims/${name}" "$@"
-      [ ! -x "$HOME/.local/bin/${name}" ] || exec "$HOME/.local/bin/${name}" "$@"
-      exec ${fallback} "$@"
-    '';
+  # /usr/bin/python3 and /usr/bin/node must exist for scripts that name them; they lead to the agent's own copy.
+  homeShim = name: fallback: pkgs.vps.homeShim name fallback;
   # `podman` and `docker` hand their work to Podman's own service. Otherwise a container loses its network when the chat or
   # command that started it ends. Not a variable for everything: Podman's service and health checks must not see it.
-  podmanScript = pkgs.writeTextFile {
-    name = "podman";
-    executable = true;
-    text = ''
-      #!${pkgs.dash}/bin/dash
-      s=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock
-      case "$1 $2" in
-        -*|unshare*|mount*|unmount*|umount*|auto-update*|"system service"|"system migrate"|"system reset"|"system renumber") ;;   # work only without it
-        *) [ -n "$CONTAINER_HOST" ] || [ ! -S "$s" ] || export CONTAINER_HOST="unix://$s" ;;
-      esac
-      exec ${config.virtualisation.podman.package}/bin/podman "$@"'';
-    checkPhase = "${lib.getExe pkgs.shellcheck} -s dash $target && ${lib.getExe pkgs.dash} -n $target";
-  };
-  podmanFront = lib.hiPrio (
-    pkgs.runCommand "podman-front" { } ''
-      mkdir -p $out/bin
-      cp ${podmanScript} $out/bin/podman
-      ln -s podman $out/bin/docker
-    ''
-  );
+  podmanFront = lib.hiPrio (pkgs.vps.podmanFront config.virtualisation.podman.package);
   # Where the installers of these tools put commands. An installer adds its folder to .bashrc, which agents' shells never read.
   installed = "$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/go/bin:$HOME/.local/share/pnpm/bin:$HOME/.deno/bin:$HOME/.opencode/bin";
-  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/share/node-shims:$HOME/.local/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
+  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/share/node-shims:$HOME/.local/bin:$HOME/.local/share/python/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
   # The official Rust, which follows a project's rust-toolchain.toml. It is large, so it comes when a command first needs it.
   rustShim =
     name:
@@ -216,7 +191,7 @@ let
       [ -x "$py/bin/python3" ] || uv venv --quiet --seed -p 3.13 "$py"
       # Python packages of apt that are not on PyPI
       for d in "$py"/lib/python3.*/site-packages; do echo "$HOME/.local/state/root/usr/lib/python3/dist-packages" > "$d/apt.pth"; done
-      for x in python python3; do w "$HOME/.local/bin" "$x" "exec $py/bin/$x \"\$@\""; done
+      for x in python python3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
       for x in pip pip3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
       # Older versions enabled the socket through a link to one fixed Podman version
       l=$HOME/.config/systemd/user
@@ -487,6 +462,7 @@ in
       package = pkgs.vps.git;
       lfs.enable = true;
       config.core.untrackedCache = true;
+      config.checkout.workers = 0;
     };
     # With nix-direnv: a project's shell is ready at once, and the nightly clean-up does not take it away
     programs.direnv = {
@@ -494,6 +470,8 @@ in
       silent = true;
     };
     virtualisation.containers.registries.settings.unqualified-search-registries = [ "docker.io" ];
+    virtualisation.containers.storage.settings.storage.options.overlay.mountopt =
+      "nodev,metacopy=on";
     fonts = {
       fontconfig.enable = true;
       packages = with pkgs; [
@@ -590,7 +568,9 @@ in
       ++ lib.attrVals (lib.attrNames (removeAttrs (lib.importJSON ./pkgs/newest.json) [ "bun" ])) vps;
 
     # The kernel stops the greediest agent first; SSH, Tailscale and T3 keep memory and CPU.
+    systemd.slices.user.sliceConfig.MemoryLow = "512M";
     systemd.slices."user-1000".sliceConfig = {
+      MemoryLow = "512M";
       MemoryHigh = "80%";
       MemoryMax = "88%";
       TasksMax = 12000;
@@ -599,17 +579,24 @@ in
       OOMScoreAdjust = -900;
       MemoryMin = "64M";
       CPUWeight = 1000;
+      ManagedOOMPreference = "omit";
     };
     systemd.services.tailscaled.serviceConfig = {
       OOMScoreAdjust = -900;
       MemoryMin = "64M";
       CPUWeight = 1000;
+      ManagedOOMPreference = "omit";
     };
+    systemd.user.slices.app.sliceConfig.MemoryLow = "512M";
     systemd.user.slices."app-t3code-agents" = {
       overrideStrategy = "asDropin";
       sliceConfig = {
         CPUWeight = 50;
         MemoryMax = "75%";
+        MemoryHigh = "65%";
+        MemorySwapMax = "2G";
+        ManagedOOMMemoryPressure = "kill";
+        ManagedOOMMemoryPressureLimit = "60%";
       };
     };
     systemd.user.services.t3code = {
@@ -620,6 +607,7 @@ in
         MemoryLow = "512M";
         CPUWeight = 500;
         OOMPolicy = "continue";
+        ManagedOOMPreference = "avoid";
       };
     };
   };

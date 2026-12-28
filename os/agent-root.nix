@@ -43,23 +43,34 @@ let
   };
   plain = name: pkgs.writeShellScriptBin name (builtins.readFile ./agent/${name}.sh);
   firstUse = pkgs.writeShellScriptBin "vps-first-use" "COMMANDS=${./tables/commands.tsv}\n${builtins.readFile ./agent/first-use.sh}";
+  activeGcc = if config.vps.release.tuned_gcc then pkgs.vps.gcc else pkgs.gcc;
   agentTools = pkgs.buildEnv {
     name = "agent-tools";
-    paths = [
-      apt
-      firstUse
-      (plain "sudo")
-      (plain "systemctl")
-      (plain "service")
-      (plain "journalctl")
-      (plain "ldd")
-      pkgs.vps.blood
-      pkgs.vps.screens
-      pkgs.vps.sh
-      (pkgs.runCommand "apt-names" { }
-        "mkdir -p $out/bin; for n in apt-get apt-cache dpkg dpkg-query add-apt-repository apt-key apt-mark update-alternatives dpkg-reconfigure; do ln -s ${apt}/bin/apt $out/bin/$n; done"
-      )
-    ];
+    paths =
+      [
+        apt
+        firstUse
+        (plain "sudo")
+        (plain "systemctl")
+        (plain "service")
+        (plain "journalctl")
+        (plain "ldd")
+        pkgs.vps.blood
+        pkgs.vps.screens
+        pkgs.vps.sh
+        (pkgs.vps.ccFront activeGcc)
+        (pkgs.runCommand "apt-names" { }
+          "mkdir -p $out/bin; for n in apt-get apt-cache dpkg dpkg-query add-apt-repository apt-key apt-mark update-alternatives dpkg-reconfigure; do ln -s ${apt}/bin/apt $out/bin/$n; done"
+        )
+      ]
+      ++ pkgs.vps.fastAgentCore;
+    postBuild = ''
+      test -s ${pkgs.vps.glibcWithGconvCache}/lib/gconv/gconv-modules.cache
+      "$out/bin/bash" -c true
+      "$out/bin/sed" --version >/dev/null
+      "$out/bin/grep" --version >/dev/null
+      "$out/bin/awk" --version >/dev/null
+    '';
   };
   nginxConf = pkgs.writeText "nginx.conf" ''
     daemon off; error_log stderr; pid /run/nginx/nginx.pid;

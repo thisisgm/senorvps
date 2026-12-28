@@ -15,9 +15,9 @@ let
     ];
     text = ''
       umask 077
-      cd ~
+      cd ~ || exit 1
       mkdir -p .config/agent
-      cd .config/agent
+      cd .config/agent || exit 1
       [ ! -s vncpasswd ] || exit 0
       tr -dc 'abcdefghijkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 8 > vnc-password || true
       [ "$(wc -c < vnc-password)" = 8 ]
@@ -57,6 +57,8 @@ in
       sliceConfig = {
         MemoryMax = "6G";
         MemorySwapMax = "1G";
+        ManagedOOMMemoryPressure = "kill";
+        ManagedOOMMemoryPressureLimit = "60%";
       };
     };
     systemd.tmpfiles.rules = [ "x /tmp/agent-screens" ];
@@ -90,6 +92,7 @@ in
           ];
         };
     environment.etc."codex/config.toml".source = (pkgs.formats.toml { }).generate "codex.toml" {
+      allow_login_shell = false;
       developer_instructions = builtins.readFile ./agent/manual.md;
       mcp_servers.desktop = {
         command = "/usr/bin/agent-screen-mcp";
