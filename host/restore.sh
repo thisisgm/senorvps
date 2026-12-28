@@ -23,6 +23,7 @@ t0=$(date +%s); mkdir -p /nixos/restore; touch /nixos/restore/.nixstead-restore;
 for d in home var/cron var/lib/vps; do [ -d /nixos/restore/$d ] && mkdir -p /nixos/$d && cp -alf -T /nixos/restore/$d /nixos/$d; done   # hard links: no second copy on the disk
 cp /nixos/restore/persist/vps/server.toml /nixos/vps/server.toml
 # Databases: use the consistent copies, not the files caught in the middle of writing
+db_failed=0
 c=/nixos/home/agent/.local/state/db-copy
 if [ -e "$c/index" ] || [ -L "$c/index" ]; then
   [ -f "$c/index" ] && [ ! -L "$c/index" ] || { echo "unsafe database copy index: stop" >&2; exit 1; }
@@ -41,14 +42,22 @@ if [ -e "$c/index" ] || [ -L "$c/index" ]; then
     parent_real=$(realpath -e "$parent") || { echo "unsafe database parent: stop" >&2; exit 1; }
     case "$parent_real/" in "$home_real"/*) ;; *) echo "unsafe database parent: stop" >&2; exit 1 ;; esac
     [ ! -L "$dest" ] || { echo "unsafe database destination: stop" >&2; exit 1; }
-    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm" ||
-       ! setpriv --reuid=1000 --regid=1000 --clear-groups -- install -m 600 -- "$c/$n" "$dest"; then
+    tmp="$dest.restore.$$"
+    if ! setpriv --reuid=1000 --regid=1000 --clear-groups -- install -m 600 -- "$c/$n" "$tmp" ||
+       ! setpriv --reuid=1000 --regid=1000 --clear-groups -- mv -f -- "$tmp" "$dest"; then
+      setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$tmp" 2>/dev/null || true
       echo "warning: cannot restore database $dest" >&2
+      db_failed=1
       continue
     fi
+    setpriv --reuid=1000 --regid=1000 --clear-groups -- rm -f -- "$dest-wal" "$dest-shm"
   done < "$c/index"
 fi
 mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf '%s\n' "$pw" > /nixos/vps/secrets/backup-key)
 if [ -f /nixos/restore/.nixstead-restore ]; then rm -rf /nixos/restore; fi
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"
+if [ "$db_failed" -ne 0 ]; then
+  echo "restore incomplete: one or more databases failed" >&2
+  exit 1
+fi

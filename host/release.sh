@@ -3,10 +3,11 @@
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes"
 v=$1 b=$2 u=$3 k=${4:-latest}
-if ! [[ "$v" =~ ^[0-9]+$ ]] || [ "$v" -le 0 ]; then
+if ! [[ "$v" =~ ^[1-9][0-9]*$ ]]; then
   echo "invalid version: $v" >&2
   exit 1
 fi
+[[ "$u" == true || "$u" == false ]] || { echo "invalid urgent flag: $u" >&2; exit 1; }
 M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/nixos-26.11#minisign^out" | head -1)/bin/minisign   # same version as on the servers
 mkdir -p /s/pub/channel
 rm -rf -- "/s/rel/$v"

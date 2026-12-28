@@ -34,7 +34,7 @@ mkdir -p /nix/var/nix/profiles /nix/var/nix/gcroots; ln -sfn "$sys" /nix/var/nix
 ln -sfn /nix/var/nix/profiles /nix/var/nix/gcroots/profiles
 mkdir -p /nixos/vps/{network,update} /nixos/var/lib/vps/ssh /nixos/etc; ln -sfn /nixos /persist
 toml=/nixos/vps/server.toml.new
-curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop, nothing changed"; exit 1; }
+curl -fsS "$pub/server.toml" -o "$toml" || { rm -f -- "$toml"; echo "download of server.toml failed: stop"; exit 1; }
 if [ "$(sha256sum "$toml" | cut -d' ' -f1)" != "@TOML_SHA256@" ]; then
   rm -f -- "$toml"; echo "server.toml checksum mismatch: stop" >&2; exit 1
 fi
@@ -45,7 +45,7 @@ tr -d '\n' < /etc/machine-id > /nixos/etc/machine-id; echo >> /nixos/etc/machine
 install -m 600 /etc/ssh/ssh_host_ed25519_key /nixos/var/lib/vps/ssh/host_ed25519; install -m 644 /etc/ssh/ssh_host_ed25519_key.pub /nixos/var/lib/vps/ssh/host_ed25519.pub
 step "copy network settings"
 python3 - > /nixos/vps/network/10-uplink.network <<'P'
-import json, os, subprocess as s
+import json, os, subprocess as s, sys
 ip=lambda *a: json.loads(s.check_output(["ip","-j",*a]))
 def gw(r):
     if not r: return None
@@ -53,15 +53,29 @@ def gw(r):
     for n in r.get("nexthops", []):
         if n.get("gateway"): return n["gateway"]
     return None
+def route_dev(r):
+    if not r: return None
+    if r.get("dev"): return r["dev"]
+    for h in r.get("nexthops", []):
+        if h.get("dev"): return h["dev"]
+    return None
 rs4=ip("-4","route","show","default"); rs6=ip("-6","route","show","default")
 r4=rs4[0] if rs4 else None
-dev=r4["dev"] if r4 else (rs6[0]["dev"] if rs6 else None)
-if not dev: raise SystemExit("no default route found: stop, nothing changed")
-r6=next((r for r in rs6 if r.get("dev")==dev), None)
+r6=rs6[0] if rs6 else None
+dev=route_dev(r4) if r4 else route_dev(r6)
+if not dev: raise SystemExit("no default route found: stop")
+r6=next((r for r in rs6 if route_dev(r)==dev), None)
 ra=bool(r6 and r6.get("protocol")=="ra")
 g4=gw(r4); g6=None if ra else gw(r6)
-if not ra and (r4 or r6) and not (g4 or g6):
-    raise SystemExit("default route has no gateway: stop, nothing changed")
+if r4 and not g4:
+    print("IPv4 default route has no gateway: stop", file=sys.stderr)
+    sys.exit(1)
+if r6 and not ra and not g6:
+    print("IPv6 default route has no gateway: stop", file=sys.stderr)
+    sys.exit(1)
+if not r4 and not r6:
+    print("no default route found: stop", file=sys.stderr)
+    sys.exit(1)
 l=ip("addr","show","dev",dev)[0]
 print(f"[Match]\nPermanentMACAddress={l['address']}\n\n[Network]\nDHCP=no\nIPv6AcceptRA={'yes' if ra else 'no'}")
 for a in l["addr_info"]:
