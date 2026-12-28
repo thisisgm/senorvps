@@ -2,8 +2,8 @@
 # runs in nixstead-nix: release.sh <version> <break> <urgent> [kernel]  -> signed release in /s/pub/channel
 set -e; export NIX_CONFIG="experimental-features = nix-command flakes"
 M=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/nixos-26.11#minisign^out" | head -1)/bin/minisign   # same version as on the servers
-v=$1 b=$2 u=$3 k=${4:-latest}; mkdir -p /s/pub/channel /s/rel; cp -rT /s/src/os /s/rel/$v
-printf '{ version = "%s"; break = "%s"; kernel = "%s"; }\n' "$v" "$b" "$k" > /s/rel/$v/release.nix
+v=$1 b=$2 u=$3 k=${4:-latest}; mkdir -p /s/pub/channel "/s/rel/$v"; tar -C /s/src --exclude=.git -cf - . | tar -C "/s/rel/$v" -xf -
+printf '{ version = "%s"; break = "%s"; kernel = "%s"; }\n' "$v" "$b" "$k" > "/s/rel/$v/os/release.nix"
 src=$(nix store add --name source /s/rel/$v)
 sys=$(nix build --no-link --print-out-paths "path:$src#nixosConfigurations.server.config.system.build.toplevel" 2>/s/run/rel$v.log) || { tail -5 /s/run/rel$v.log; exit 1; }
 # No release without its checks. The test starts a container, which Nix allows only with these settings.

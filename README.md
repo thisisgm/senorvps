@@ -2,16 +2,17 @@
 
 One declared Nix system for a rented server that runs T3 Code. The agents on it see an ordinary Linux machine.
 
-- `os/` is the system. `server.toml` holds the few choices that a person makes. `flake.nix` pins every version.
+- `flake.nix` and `flake.lock` are at the root and pin every version. `server.toml` sits beside them and holds the few choices that a person makes. `os/` is the system.
 - `os/agent-root.nix` gives the agent its own `/usr`, `/opt`, `/srv`, `/var/www` and service folder. The rest of the server never reads them.
 - `os/agent/apt.sh` is `apt`. It looks names up in a table made from Ubuntu's own file lists (`apt-tables/gen-apt.py`), never by guessing, and checks each install.
 - `os/options.nix` lists every setting with its type. `os/pkgs/` holds the programs that are newer or faster than Nix's own.
 - `os/pkgs/blood.nix` puts faster versions of jq, fd, sort, diff and wc in agent shells only. awk, sed and rg stay the usual ones. Every tool choice and its test is in `docs/tools.md`.
-- `os/screens.nix` gives each agent session its own screen with a browser. The code is t3OS's, MIT licence, pinned and patched by `screens-patch.py`.
+- `os/screens.nix` gives each agent session its own screen with a browser. The code is t3OS's, MIT licence, pinned and patched by `os/pkgs/screens-patch.py`.
 - `os/care.nix` does updates, trial boots, going back, and backups.
 - `host/` holds the installer, release and restore scripts. `docs/server-test.md` has the test on a real rented server, `docs/comparison.md` the tasks and speed next to t3OS.
-- `os/test.nix` starts the system in a container and tests it: `nix flake check ./os`. `tests/` has the longer tests for a real server.
+- `os/test.nix` starts the system in a container and tests it: `nix flake check`. `tests/` has the longer tests for a real server.
 - `docs/nix-way.md` says where this follows Nix's own ways, and where it does not and why.
+- [CONTRIBUTING.md](CONTRIBUTING.md) describes building, formatting, testing and releasing.
 
 ## Make the tables again
 

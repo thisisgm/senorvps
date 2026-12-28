@@ -1,0 +1,79 @@
+# Contributing
+
+## Layout
+
+- `flake.nix`, `flake.lock`: flake inputs, packages, checks, systems and the formatter, at the repository root.
+- `server.toml`: the few choices a person makes for one server. It is an input of the flake.
+- `os/`: NixOS modules, packages, agent scripts, package tables and the container test.
+- `host/`: installer, release, pack, publish and restore scripts.
+- `apt-tables/`: scripts that build the Ubuntu package tables in `os/tables/`.
+- `tests/`: longer tests that run against a real throwaway server.
+- `docs/`: design notes, tool choices, status, comparison and server test results.
+
+## Build
+
+Build the server system:
+
+```sh
+nix build .#nixosConfigurations.server.config.system.build.toplevel
+```
+
+Build one package:
+
+```sh
+nix build .#kache
+```
+
+## Format
+
+Format the whole repository:
+
+```sh
+nix fmt
+```
+
+Check formatting without changing files:
+
+```sh
+nix fmt -- --ci
+```
+
+## Test
+
+Run the flake checks:
+
+```sh
+nix flake check
+```
+
+The `behaviour` check starts the system in a container. That needs the Nix features `auto-allocate-uids`, `cgroups` and `uid-range`. Put these lines in `nix.conf` or in `NIX_CONFIG`, as `host/release.sh` does:
+
+```
+experimental-features = nix-command flakes auto-allocate-uids cgroups
+auto-allocate-uids = true
+use-cgroups = true
+system-features = nixos-test uid-range benchmark big-parallel
+```
+
+Run ShellCheck at warning level over the shell scripts:
+
+```sh
+find host tests apt-tables -name '*.sh' -exec shellcheck -S warning {} +
+shellcheck -s bash -S warning os/agent/*.sh
+```
+
+**Warning:** do not run scripts in `host/` or `tests/` on a normal machine. Many of them are destructive and are meant for a throwaway test server. They write to system paths such as `/persist`, `/nixos` and `/s`, and some reboot the machine. Inspect them and use only the static checks locally.
+
+## Release
+
+Run these on the build or test server, not on a normal machine:
+
+- `host/newest.sh` writes `os/pkgs/newest.json`, pinning the newest official programs and their checksums.
+- `host/release.sh <version> <break> <urgent> [kernel]` copies the repository without `.git`, sets `os/release.nix`, builds the system, runs the flake checks and writes the signed release to the channel.
+- `host/pack.sh` builds the first-install archive and the installer with its checksum, key and disk space requirement filled in.
+- `host/publish.sh <version>` makes a release the newest one in the channel.
+- `apt-tables/tables.sh <folder>` regenerates `os/tables/` from Ubuntu's `Contents-amd64` and `Packages` lists.
+
+## Commits
+
+Use conventional commit subjects of at most 60 characters. Put the reason for the change in the body when it is not obvious from the subject.

@@ -40,14 +40,14 @@
         };
     in
     {
-      overlays.default = final: _: { vps = import ./pkgs final; };
+      overlays.default = final: _: { vps = import ./os/pkgs final; };
       nixosModules.default = {
         imports = [
           preservation.nixosModules.default
-          ./options.nix
-          ./system.nix
-          ./agents.nix
-          ./care.nix
+          ./os/options.nix
+          ./os/system.nix
+          ./os/agents.nix
+          ./os/care.nix
         ];
         nixpkgs.overlays = [ self.overlays.default ];
         environment.etc."vps/source".source = self;
@@ -55,14 +55,14 @@
           nixpkgs.outPath
           preservation.outPath
         ]; # updates must not depend on GitHub answering
-        vps.release = import ./release.nix;
+        vps.release = import ./os/release.nix;
       };
       nixosConfigurations = {
         server = server [ ];
-        container = server [ ./container.nix ];
+        container = server [ ./os/container.nix ];
       };
       packages.${system} = pkgs.vps;
-      checks.${system} = import ./checks.nix { inherit self pkgs; };
+      checks.${system} = import ./os/checks.nix { inherit self pkgs; };
       formatter.${system} = pkgs.nixfmt-tree;
     };
 }

@@ -13,7 +13,7 @@ Tested on one 12-core x86-64 server in a container limited to 6 cores. Times are
 | Blood 0.0.25: jq, fd, sort, diff, wc | Same names as usual | jq 221 to 14 ms, diff 154 to 9, wc 54 to 4, sort 46 to 11, fd 8.3 to 3.5 |
 | t3OS screens 0.0.8 | Private screens | Our patch still fits and it builds. Not yet run live in this version |
 
-- jq has a guard (`os/jq-guard.c`): programs with dates, or loaded from a file, go to the usual jq, because Blood prints a wrong time zone offset (anomalyco/blood #3282).
+- jq has a guard (`os/pkgs/jq-guard.c`): programs with dates, or loaded from a file, go to the usual jq, because Blood prints a wrong time zone offset (anomalyco/blood #3282).
 - kache would delete build folders whose source is gone. That is off: a service may still run a program from there.
 - agent-browser is not the nixpkgs one: 0.41.1 says "Done" and leaves a date field empty.
 
@@ -48,7 +48,7 @@ Tested on one 12-core x86-64 server in a container limited to 6 cores. Times are
 ## Newest versions against newest rivals, release 19
 
 Nix packages trail the makers by days to weeks, so from release 17 on these come straight from their makers, pinned by checksum in
-`os/newest.json`. `host/newest.sh` writes that file before each release: ripgrep 16.0.0, yq 4.55.1, kache 2.6.1, ast-grep 0.51.4,
+`os/pkgs/newest.json`. `host/newest.sh` writes that file before each release: ripgrep 16.0.0, yq 4.55.1, kache 2.6.1, ast-grep 0.51.4,
 delta 0.25.0, just 1.60.0, lazygit 0.69.0, Compose 5.8.1, ShellCheck 0.12.0, uv 0.14.0, mold 3.1.0, pnpm 12.31.0, gh 2.108.0, crun 1.32,
 Bun 1.5.0. Git 2.98.0 is built from its source. Everything else keeps the Nix version, for example ffmpeg 9.0.2 (newest 9.1),
 ImageMagick 7.1.2-36 (-39), libvips 8.18.7 (8.19.0), tmux 3.8 (3.8a).
