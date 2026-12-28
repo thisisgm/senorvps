@@ -885,7 +885,6 @@ find_nix_bin() {
 }
 
 ensure_nix() {
-  export NIX_CONFIG="build-users-group ="
   if [ ! -d /nix ]; then
     # shellcheck disable=SC2174
     mkdir -m 0755 -p /nix || die "cannot create /nix: stop"
@@ -896,7 +895,8 @@ ensure_nix() {
     nix_tmp=$(mktemp -d) || die "cannot create temporary directory"
     curl -fsSL https://nixos.org/nix/install -o "$nix_tmp/install-nix.sh" ||
       die "download of the Nix installer failed"
-    HOME=/root USER=root NIX_BECOME=true sh "$nix_tmp/install-nix.sh" --no-daemon --yes --no-channel-add --no-modify-profile < /dev/null ||
+    HOME=/root USER=root NIX_BECOME=true NIX_CONFIG="build-users-group =" \
+      sh "$nix_tmp/install-nix.sh" --no-daemon --yes --no-channel-add --no-modify-profile < /dev/null ||
       die "Nix installation failed"
     rm -rf -- "$nix_tmp"
     nix_tmp=
@@ -906,16 +906,39 @@ ensure_nix() {
   export PATH
 }
 
+ensure_nix_build_users() {
+  local i u group
+  getent group nixbld >/dev/null 2>&1 || groupadd -r nixbld || die "cannot create the nixbld group"
+  for ((i = 1; i <= 8; i++)); do
+    u=nixbld$i
+    if getent passwd "$u" >/dev/null 2>&1; then
+      usermod -aG nixbld "$u" || die "cannot add $u to the nixbld group"
+    else
+      useradd -r -M -g nixbld -G nixbld -d /var/empty -s /usr/sbin/nologin -c "Nix build user $i" "$u" ||
+        die "cannot create $u"
+    fi
+  done
+  # Nix uses the explicit group member list, even for users with nixbld as their primary group.
+  group=$(getent group nixbld) || die "cannot read the nixbld group"
+  [ -n "${group##*:}" ] || die "the nixbld group has no members"
+  if [ -d /nix/store ]; then
+    chown root:nixbld /nix/store && chmod 1775 /nix/store || die "cannot set Nix store permissions"
+  fi
+}
+
 build_system() {
   local cfg=$1 out=
   echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
+  ensure_nix_build_users
   if ! out=$(
+    NIX_CONFIG="" \
     NIX_REMOTE=local \
     NIX_SSL_CERT_FILE="${NIX_SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
     "$NIX_BIN" --extra-experimental-features "nix-command flakes" build \
       --no-link --print-out-paths --no-write-lock-file \
-      --option sandbox false \
-      --option build-users-group "" \
+      --option sandbox true \
+      --option sandbox-fallback true \
+      --option build-users-group nixbld \
       --option substituters "https://cache.nixos.org" \
       --option trusted-public-keys "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" \
       "${flake_ref}#nixosConfigurations.${cfg}.config.system.build.toplevel" \

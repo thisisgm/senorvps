@@ -572,6 +572,26 @@ disk_ok(){
   done <<< "$types"
 }
 
+ensure_nix_build_users() {
+  local i u group
+  getent group nixbld >/dev/null 2>&1 || groupadd -r nixbld || die "cannot create the nixbld group"
+  for ((i = 1; i <= 8; i++)); do
+    u=nixbld$i
+    if getent passwd "$u" >/dev/null 2>&1; then
+      usermod -aG nixbld "$u" || die "cannot add $u to the nixbld group"
+    else
+      useradd -r -M -g nixbld -G nixbld -d /var/empty -s /usr/sbin/nologin -c "Nix build user $i" "$u" ||
+        die "cannot create $u"
+    fi
+  done
+  # Nix uses the explicit group member list, even for users with nixbld as their primary group.
+  group=$(getent group nixbld) || die "cannot read the nixbld group"
+  [ -n "${group##*:}" ] || die "the nixbld group has no members"
+  if [ -d /nix/store ]; then
+    chown root:nixbld /nix/store && chmod 1775 /nix/store || die "cannot set Nix store permissions"
+  fi
+}
+
 download_system() {
 if [ -e /nix/unpacked ]; then
   step "system already here"
@@ -863,13 +883,16 @@ P
   if [ "$toml_sha" != "@TOML_SHA256@" ]; then
     step "build system with custom or restored server.toml"
     echo "Building NixOS takes about 5 to 10 minutes. Keep this session open." >&2
+    ensure_nix_build_users
     rebuilt=$(
+      NIX_CONFIG="" \
       NIX_REMOTE=local \
       NIX_SSL_CERT_FILE="$sys/etc/ssl/certs/ca-certificates.crt" \
       "$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build \
         --no-link --print-out-paths --no-write-lock-file \
-        --option sandbox false \
-        --option build-users-group "" \
+        --option sandbox true \
+        --option sandbox-fallback true \
+        --option build-users-group nixbld \
         --option substituters "https://cache.nixos.org $pub/channel" \
         "path:$src_dir#nixosConfigurations.${cfg_name}.config.system.build.toplevel" \
         --override-input settings path:/nixos/vps/server.toml
