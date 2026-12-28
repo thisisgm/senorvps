@@ -121,7 +121,7 @@ The wrapper checks the digest before executing the packed script. That script ca
 4. Disable the server's Tailscale key expiry on the [Machines page](https://login.tailscale.com/admin/machines) to keep access beyond its expiry date.
 5. After confirming the new system and backing up anything you need from the old one, run `sudo vps-finish` to reclaim disk space. It deletes the old OS files. It prompts before cleanup, and requires `--yes` without a terminal.
 
-GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Answer n if the SSH key or another setting was wrong. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
+GRUB stages the first NixOS boot as a one-time trial. If it fails or goes unconfirmed and reboots, GRUB returns to the old OS. Sign in to the old OS, check what failed, and rerun the interactive installer. If it finds a staged install, accept the retry prompt to arm another trial using that system. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer. Later release trials fall back to the last confirmed NixOS system. Live switches also check host health and undo a switch when it breaks required services. See the [recovery tests](chaos.md).
 
 ## Add updates or backups later
 

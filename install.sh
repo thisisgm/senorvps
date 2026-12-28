@@ -784,9 +784,14 @@ check_grub_hook() {
   local cfg=/boot/grub/grub.cfg
   [ -r "$cfg" ] && [ -s "$cfg" ] ||
     die "$cfg is missing, empty, or unreadable. Run sudo update-grub on the old OS, then retry."
-  awk '
-    { sub(/#.*/, "") }
-    /^[[:space:]]*((if|elif)[[:space:]][^;]*;[[:space:]]*)?((then|else)[[:space:]]+)?source[[:space:]]+["\047]?([^;[:space:]]*\/)?custom[.]cfg["\047]?([;[:space:]]|$)/ { found = 1 }
+  awk -v custom_cfg="${cfg%/*}/custom.cfg" '
+    { sub(/(^|[;[:space:]])#.*/, "") }
+    sub(/^[[:space:]]*((if|elif)[[:space:]][^;]*;[[:space:]]*)?((then|else)[[:space:]]+)?source[[:space:]]+/, "") {
+      sub(/[;[:space:]].*$/, "")
+      if ($0 ~ /^("[^"]*"|\047[^\047]*\047)$/) $0 = substr($0, 2, length($0) - 2)
+      if ($0 == "${config_directory}/custom.cfg" || $0 == "$prefix/custom.cfg" ||
+          $0 == "${prefix}/custom.cfg" || $0 == custom_cfg || $0 == "/grub/custom.cfg") found = 1
+    }
     END { exit !found }
   ' "$cfg" || die "$cfg does not load custom.cfg. Enable /etc/grub.d/41_custom and run sudo update-grub, then retry."
 }
@@ -990,12 +995,21 @@ join_required() {
   die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for labs with separately provisioned access"
 }
 
+tailscale_login_server_changed() {
+  local saved_server=
+  [ -n "$ts_login_server" ] || return 1
+  if [ -f /nixos/vps/tailscale-login-server ]; then
+    saved_server=$(cat /nixos/vps/tailscale-login-server) || die "cannot read the saved Tailscale login server"
+  fi
+  [ "$ts_login_server" != "$saved_server" ]
+}
+
 check_tailscale_ready() {
   if [ -n "$ts_authkey_file" ]; then
     [ -r "$ts_authkey_file" ] && [ -s "$ts_authkey_file" ] ||
       die "Tailscale auth key file is unreadable or empty: $ts_authkey_file"
   elif [ "$allow_unjoined" -eq 0 ] &&
-    [ ! -s /nixos/var/lib/tailscale/tailscaled.state ]; then
+    { [ ! -s /nixos/var/lib/tailscale/tailscaled.state ] || tailscale_login_server_changed; }; then
     if [ "$assume_yes" -eq 1 ] || [ -z "$tty_src" ]; then join_required; fi
   fi
 }
@@ -1068,7 +1082,7 @@ wait_for_tailscale() {
 }
 
 join_host_tailscale() {
-  local sys=$1 ts_host=$2 ts_sock ts_cli rc up_input=/dev/null reuse_state=0
+  local sys=$1 ts_host=$2 ts_sock ts_cli rc up_input=/dev/null reuse_state=0 force_reauth=0
   rm -f /nixos/vps/tailscale-joined /nixos/vps/tailscale-addr
   if [ "$allow_unjoined" -eq 1 ] && [ -z "$ts_authkey_file" ]; then
     step "skip Tailscale join (--allow-unjoined)"
@@ -1082,7 +1096,9 @@ join_host_tailscale() {
     cat -- "$ts_authkey_file" > "$ts_key"
     [ -s "$ts_key" ] || die "Tailscale auth key file is empty"
   fi
-  if [ -s /nixos/var/lib/tailscale/tailscaled.state ]; then reuse_state=1; fi
+  if [ -s /nixos/var/lib/tailscale/tailscaled.state ]; then
+    if tailscale_login_server_changed; then force_reauth=1; else reuse_state=1; fi
+  fi
   mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
   ts_run=$(mktemp -d)
   ts_sock=$ts_run/tailscaled.sock
@@ -1110,6 +1126,7 @@ join_host_tailscale() {
       join_required
     fi
     if [ -n "$ts_login_server" ]; then ts_args+=(--login-server="$ts_login_server"); fi
+    if [ "$force_reauth" -eq 1 ]; then ts_args+=(--force-reauth); fi
     while :; do
       rc=0
       timeout --foreground 600 "$ts_cli" "${ts_args[@]}" < "$up_input" || rc=$?
@@ -1131,10 +1148,10 @@ join_host_tailscale() {
         *) die "Tailscale join failed. See /nixos/var/log/tailscale-join.log" ;;
       esac
     done
-  fi
-  if [ -n "$ts_login_server" ]; then
-    printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
-    chmod 0644 /nixos/vps/tailscale-login-server
+    if [ -n "$ts_login_server" ]; then
+      printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
+      chmod 0644 /nixos/vps/tailscale-login-server
+    fi
   fi
   printf '%s\n' "$ts_ip" "$ts_dns" > /nixos/vps/tailscale-addr
   touch /nixos/vps/tailscale-joined
@@ -1710,7 +1727,7 @@ main() {
     check_tailscale_ready
     staged_profile=/nix/var/nix/profiles/system-1-link
     if [ "$config_explicit" -eq 0 ] && [ -x "$staged_profile/init" ] &&
-      [ -r "$staged_toml" ] && [ -s /nixos/vps/disk.env ] && [ -f "$staged_digest" ]; then
+      [ -r "$staged_toml" ] && [ -f "$staged_digest" ]; then
       actual_sha256=$(sha256sum < "$staged_toml") || die "cannot hash staged server.toml"
       recorded_sha=$(cat "$staged_digest") || die "cannot read the staged build digest"
       if [ "${actual_sha256:0:16}" != "$recorded_sha" ]; then
@@ -1721,7 +1738,7 @@ main() {
           [[ -n $flake_ref && $flake_ref != *[[:space:]]* ]] || die "invalid saved flake reference"
         fi
         if [ -r /nixos/vps/release.pub ]; then release_key=$(cat /nixos/vps/release.pub); fi
-      elif [ "$assume_yes" -eq 0 ]; then
+      elif [ -s /nixos/vps/disk.env ] && [ "$assume_yes" -eq 0 ]; then
         ask_bool "Existing staged SeñorVPS install found. Retry with its saved settings? (n to start over; to keep other settings, edit /nixos/vps/server.toml and rerun)" true
         if [ "$reply_bool" = true ]; then
           ensure_prereqs python3 ssh-keygen grub-editenv pgrep

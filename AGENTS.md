@@ -39,7 +39,7 @@ sudo bash install.sh --yes --server-toml ./server.toml.preview \
   --tailscale-authkey-file "$TAILSCALE_AUTHKEY_FILE" --no-reboot
 ```
 
-If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install. Answer n if the SSH key or another setting was wrong.
+If using an update channel in direct mode, set its cache public key in TOML and pass the Minisign public key with `--release-key` on the real run. Keep `--no-reboot` until the setup succeeds and you can see the server in the tailnet. Then run `sudo reboot` to enter the trial. Use `--allow-unjoined` only in a lab with separately provisioned access. If the trial rolls back, check what failed and rerun the interactive installer on the old OS. Accept the retry prompt if it finds a staged install. Answer `n` to start over. To keep other settings, edit `/nixos/vps/server.toml` and rerun the installer.
 
 ## server.toml rules
 
