@@ -6,6 +6,7 @@
   unzip,
   zlib,
   autoPatchelfHook,
+  makeBinaryWrapper,
   versionCheckHook,
   writableTmpDirAsHomeHook,
   name,
@@ -19,7 +20,7 @@ let
     kache = "install -m755 kache kache-engine $out/bin/";
     pnpm = ''
       cp -r . $out/lib; for x in pnpm pn; do ln -s ../lib/pnpm $out/bin/$x; done
-      for x in pnpx pnx; do printf '#!/bin/sh\nexec %s dlx "$@"\n' $out/bin/pnpm > $out/bin/$x; chmod +x $out/bin/$x; done'';
+      for x in pnpx pnx; do makeBinaryWrapper $out/bin/pnpm $out/bin/$x --add-flags dlx; done'';
   };
 in
 stdenv.mkDerivation {
@@ -32,6 +33,7 @@ stdenv.mkDerivation {
   nativeBuildInputs = [
     unzip
     autoPatchelfHook
+    makeBinaryWrapper
   ];
   buildInputs = [
     stdenv.cc.cc.lib

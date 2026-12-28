@@ -96,93 +96,224 @@ let
     pkgs.writeShellScriptBin name ''[ -x "$HOME/.local/bin/${name}" ] && exec "$HOME/.local/bin/${name}" "$@"; exec ${fallback} "$@"'';
   # `podman` and `docker` hand their work to Podman's own service. Otherwise a container loses its network when the chat or
   # command that started it ends. Not a variable for everything: Podman's service and health checks must not see it.
+  podmanScript = pkgs.writeTextFile {
+    name = "podman";
+    executable = true;
+    text = ''
+      #!${pkgs.dash}/bin/dash
+      s=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock
+      case "$1 $2" in
+        -*|unshare*|mount*|unmount*|umount*|auto-update*|"system service"|"system migrate"|"system reset"|"system renumber") ;;   # work only without it
+        *) [ -n "$CONTAINER_HOST" ] || [ ! -S "$s" ] || export CONTAINER_HOST="unix://$s" ;;
+      esac
+      exec ${config.virtualisation.podman.package}/bin/podman "$@"'';
+    checkPhase = "${lib.getExe pkgs.shellcheck} -s dash $target && ${lib.getExe pkgs.dash} -n $target";
+  };
   podmanFront = lib.hiPrio (
-    pkgs.runCommand "podman-front" {
-      front = pkgs.writeScript "podman" ''
-        #!${pkgs.dash}/bin/dash
-        s=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock
-        case "$1 $2" in
-          -*|unshare*|mount*|unmount*|umount*|auto-update*|"system service"|"system migrate"|"system reset"|"system renumber") ;;   # work only without it
-          *) [ -n "$CONTAINER_HOST" ] || [ ! -S "$s" ] || export CONTAINER_HOST="unix://$s" ;;
-        esac
-        exec ${config.virtualisation.podman.package}/bin/podman "$@"'';
-    } "mkdir -p $out/bin; cp $front $out/bin/podman; ln -s podman $out/bin/docker"
+    pkgs.runCommand "podman-front" { } ''
+      mkdir -p $out/bin
+      cp ${podmanScript} $out/bin/podman
+      ln -s podman $out/bin/docker
+    ''
   );
   # Where the installers of these tools put commands. An installer adds its folder to .bashrc, which agents' shells never read.
   installed = "$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/go/bin:$HOME/.local/share/pnpm/bin:$HOME/.deno/bin:$HOME/.opencode/bin";
-  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
+  agentPath = "$HOME/.local/share/mise/shims:$HOME/.local/share/node-shims:$HOME/.local/bin:${installed}:/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
   # The official Rust, which follows a project's rust-toolchain.toml. It is large, so it comes when a command first needs it.
   rustShim =
     name:
-    pkgs.writeShellScriptBin name ''
-      x=''${CARGO_HOME:-$HOME/.cargo}/bin/${name}
-      if [ ! -x "$x" ]; then
-        [ -z "''${RUST_SETUP:-}" ] || exit 127
-        mkdir -p "$HOME/.local/state"; exec 9>"$HOME/.local/state/rust.lock"; flock 9
+    pkgs.writeShellApplication {
+      inherit name;
+      runtimeInputs = [
+        pkgs.bash
+        pkgs.coreutils
+        pkgs.curl
+        pkgs.gnused
+        pkgs.util-linux
+      ];
+      text = ''
+        x="''${CARGO_HOME:-$HOME/.cargo}/bin/${name}"
         if [ ! -x "$x" ]; then
-          # The commands appear last, when the compiler behind them is ready: another agent may be waiting for them
-          echo "Setting up Rust, once ..." >&2; t=$(mktemp -d); mkdir -p "$HOME/.cargo"
-          curl -fsSL https://sh.rustup.rs | RUST_SETUP=1 CARGO_HOME=$t sh -s -- -y -q --no-modify-path >"$t/log" 2>&1 || { tail -n 20 "$t/log" >&2; exit 1; }
-          sed -i "s|$t|\$HOME/.cargo|g" "$t"/env*; mv "$t/log" "$HOME/.local/state/rust-setup.log"; cp -a --update=none "$t/." "$HOME/.cargo/"; rm -rf -- "''${t:?}"
+          [ -z "''${RUST_SETUP:-}" ] || exit 127
+          mkdir -p "$HOME/.local/state"
+          exec 9>"$HOME/.local/state/rust.lock"
+          flock 9
+          if [ ! -x "$x" ]; then
+            # The commands appear last, when the compiler behind them is ready: another agent may be waiting for them
+            echo "Setting up Rust, once ..." >&2
+            t=$(mktemp -d)
+            trap 'rm -rf -- "''${t:?}"' EXIT
+            mkdir -p "$HOME/.cargo"
+            curl -fsSL https://sh.rustup.rs -o "$t/rustup-init.sh"
+            RUST_SETUP=1 CARGO_HOME="$t" bash "$t/rustup-init.sh" -y -q --no-modify-path >"$t/log" 2>&1 || { tail -n 20 "$t/log" >&2; exit 1; }
+            sed -i "s|$t|\$HOME/.cargo|g" "$t"/env*
+            mv "$t/log" "$HOME/.local/state/rust-setup.log"
+            cp -a --update=none "$t/." "$HOME/.cargo/"
+            rm -rf -- "''${t:?}"
+            trap - EXIT
+          fi
+          exec 9>&-
         fi
-        exec 9>&-
+        exec "$x" "$@"'';
+    };
+  homeSetup = pkgs.writeShellApplication {
+    name = "agent-home";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.gawk
+      pkgs.gnugrep
+      pkgs.gnutar
+      pkgs.systemd
+      pkgs.vps.uv
+      pkgs.xz
+    ];
+    text = ''
+      umask 022
+      mkdir -p ~/.local/{bin,share,lib,state} ~/.local/share/node-shims ~/projects
+      # Official Node at a fixed path, so scripts and services that save the path keep working. A new server gets the newest long-term
+      # version. Later the nightly job brings fixes of the same major version only, because programs are compiled for one.
+      n=$HOME/.local/share/node
+      have=$("$n/bin/node" --version 2>/dev/null || true)
+      major=''${have%%.*}
+      major=''${major#v}
+      major=''${major:-26}
+      if [ -z "$have" ] || [ "''${1:-}" = update ]; then
+        t=$(mktemp -d -p ~/.local/share)
+        b="https://nodejs.org/dist/latest-v$major.x"
+        curl -fsSL "$b/SHASUMS256.txt" -o "$t/sums"
+        f=$(awk '/linux-x64.tar.xz$/{print $2}' "$t/sums")
+        if [ "$f" != "node-$have-linux-x64.tar.xz" ]; then
+          curl -fsSL -o "$t/$f" "$b/$f"
+          (cd "$t"; grep " $f\$" sums | sha256sum -c --quiet -)
+          mkdir -p "$t/new"
+          tar -xJf "$t/$f" -C "$t/new" --strip-components=1
+          [ ! -e "$n" ] || mv -T "$n" "$t/old"
+          mv -T "$t/new" "$n"
+        fi
+        rm -rf -- "''${t:?}"
       fi
-      exec "$x" "$@"'';
-  homeSetup = pkgs.writeShellScript "agent-home" ''
-    set -eu; umask 022
-    mkdir -p ~/.local/{bin,share,lib,state} ~/projects
-    # Official Node at a fixed path, so scripts and services that save the path keep working. A new server gets the newest long-term
-    # version. Later the nightly job brings fixes of the same major version only, because programs are compiled for one.
-    n=$HOME/.local/share/node; have=$($n/bin/node --version 2>/dev/null || true); major=''${have%%.*}; major=''${major#v}; major=''${major:-26}
-    if [ -z "$have" ] || [ "''${1:-}" = update ]; then
-      t=$(mktemp -d -p ~/.local/share); b=https://nodejs.org/dist/latest-v$major.x
-      curl -fsSL $b/SHASUMS256.txt -o $t/sums; f=$(awk '/linux-x64.tar.xz$/{print $2}' $t/sums)
-      if [ "$f" != "node-$have-linux-x64.tar.xz" ]; then
-        curl -fsSL -o $t/$f $b/$f; (cd $t; grep " $f\$" sums | sha256sum -c --quiet -); mkdir -p $t/new; tar -xJf $t/$f -C $t/new --strip-components=1
-        [ ! -e $n ] || mv -T $n $t/old; mv -T $t/new $n
+      w() {
+        local dir=$1 name=$2 body=$3
+        printf '#!/bin/sh\n%s\n' "$body" > "$dir/$name.tmp"
+        chmod 755 "$dir/$name.tmp"
+        mv "$dir/$name.tmp" "$dir/$name"
+      }
+      ln -sfn "$n/bin/node" ~/.local/bin/node
+      ln -sfn "$n/bin/npx" ~/.local/bin/npx
+      sp=$HOME/.local/share/node-shims
+      old=$HOME/.local/bin/npm
+      if [ -f "$old" ] && [ ! -L "$old" ] && grep -q 'npm_config_prefix=' "$old" && grep -q 'node/bin/npm' "$old"; then rm -f -- "$old"; fi
+      old=$HOME/.local/bin/corepack
+      if [ -f "$old" ] && [ ! -L "$old" ] && grep -q 'node/bin/corepack' "$old"; then rm -f -- "$old"; fi
+      w "$sp" npm "export npm_config_prefix=\"\''${npm_config_prefix:-\$HOME/.local}\"; exec $n/bin/npm \"\$@\""
+      w "$sp" corepack "if [ \"\$1\" = enable ]; then shift; exec $n/bin/corepack enable --install-directory \"\$HOME/.local/bin\" \"\$@\"; fi; exec $n/bin/corepack \"\$@\""
+      py=$HOME/.local/share/python
+      [ -x "$py/bin/python3" ] || uv venv --quiet --seed -p 3.13 "$py"
+      # Python packages of apt that are not on PyPI
+      for d in "$py"/lib/python3.*/site-packages; do echo "$HOME/.local/state/root/usr/lib/python3/dist-packages" > "$d/apt.pth"; done
+      for x in python python3; do w "$HOME/.local/bin" "$x" "exec $py/bin/$x \"\$@\""; done
+      for x in pip pip3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
+      # Older versions enabled the socket through a link to one fixed Podman version
+      l=$HOME/.config/systemd/user
+      for f in "$l/podman.socket" "$l/sockets.target.wants/podman.socket"; do [ ! -L "$f" ] || rm -f -- "$f"; done
+      systemctl --user daemon-reload
+      systemctl --user reset-failed podman.socket podman.service 2>/dev/null || true
+      systemctl --user start podman.socket || true
+    '';
+  };
+  appSetup = pkgs.writeShellApplication {
+    name = "agent-apps";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = ''
+      t=$(mktemp -d)
+      trap 'rm -rf -- "''${t:?}"' EXIT
+      if [ ! -x "$HOME/.local/bin/claude" ]; then
+        curl -fsSL https://downloads.claude.ai/claude-code-releases/bootstrap.sh -o "$t/claude-bootstrap.sh"
+        bash "$t/claude-bootstrap.sh" stable
       fi
-      rm -rf -- "''${t:?}"
-    fi
-    w(){ printf '#!/bin/sh\n%s\n' "$2" > ~/.local/bin/$1.tmp; chmod 755 ~/.local/bin/$1.tmp; mv ~/.local/bin/$1.tmp ~/.local/bin/$1; }
-    ln -sfn $n/bin/node ~/.local/bin/node; ln -sfn $n/bin/npx ~/.local/bin/npx
-    w npm "export npm_config_prefix=\"\''${npm_config_prefix:-\$HOME/.local}\"; exec $n/bin/npm \"\$@\""
-    w corepack "if [ \"\$1\" = enable ]; then shift; exec $n/bin/corepack enable --install-directory \"\$HOME/.local/bin\" \"\$@\"; fi; exec $n/bin/corepack \"\$@\""
-    py=$HOME/.local/share/python
-    [ -x $py/bin/python3 ] || uv venv --quiet --seed -p 3.13 $py
-    # Python packages of apt that are not on PyPI
-    for d in $py/lib/python3.*/site-packages; do echo ~/.local/state/root/usr/lib/python3/dist-packages > $d/apt.pth; done
-    for x in python python3; do w $x "exec $py/bin/$x \"\$@\""; done; for x in pip pip3; do ln -sfn $py/bin/$x ~/.local/bin/$x; done
-    # Older versions enabled the socket through a link to one fixed Podman version
-    l=~/.config/systemd/user; for f in "$l/podman.socket" "$l/sockets.target.wants/podman.socket"; do [ ! -L "$f" ] || rm -f -- "$f"; done
-    systemctl --user daemon-reload; systemctl --user reset-failed podman.socket podman.service 2>/dev/null || true; systemctl --user start podman.socket || true
-  '';
-  appSetup = pkgs.writeShellScript "agent-apps" ''
-    set -eu
-    [ -x ~/.local/bin/claude ] || curl -fsSL https://downloads.claude.ai/claude-code-releases/bootstrap.sh | bash -s stable
-    [ -e ~/.local/bin/codex ] || curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
-    jq -e '.mcpServers.desktop' ~/.claude.json >/dev/null 2>&1 || ~/.local/bin/claude mcp add --scope user desktop -- /usr/bin/agent-screen-mcp
-  '';
+      if [ ! -e "$HOME/.local/bin/codex" ]; then
+        curl -fsSL https://chatgpt.com/codex/install.sh -o "$t/codex-install.sh"
+        CODEX_NON_INTERACTIVE=1 bash "$t/codex-install.sh"
+      fi
+      jq -e '.mcpServers.desktop' "$HOME/.claude.json" >/dev/null 2>&1 || "$HOME/.local/bin/claude" mcp add --scope user desktop -- /usr/bin/agent-screen-mcp
+    '';
+  };
   # After a restore the packages that the agent installed are only names: fetch them, then start their services
-  aptSetup = pkgs.writeShellScript "agent-apt" ''
-    set -eu
-    for l in ~/.local/state/apt/roots/*; do
-      [ ! -L "$l" ] || [ -e "$l" ] || { missing=1; break; }
-    done
-    [ "''${missing:-0}" = 1 ] || exit 0
-    /run/current-system/agent/bin/apt senorvps-refresh; systemctl --user reset-failed
-    # Services that the agent enabled failed at the start of the session, when their programs were not here yet
-    for u in ~/.config/systemd/user/{default,multi-user}.target.wants/*; do [ ! -L "$u" ] || systemctl --user --no-block start "''${u##*/}" || true; done'';
-  t3Setup = pkgs.writeShellScript "agent-t3" ''
-    set -eu
-    # After a restore: the version that wrote the data, never an older one
-    had=$(jq -r '.activeVersion // empty' ~/.t3/runtime/service-state.json 2>/dev/null || true)
-    if [ ! -x ~/.local/bin/t3 ] || { [ -n "$had" ] && [ ! -x ~/.t3/runtime/versions/$had/t3 ]; }; then curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=''${had:-${config.vps.agents.t3_first}} sh; fi
-    [ -e ~/.config/systemd/user/t3code.service ] || t3 service install
-    # T3 updates Claude, Codex and the other providers itself, when no chat is running and a release is a day old. A person's own choice stays.
-    f=~/.t3/userdata/settings.json; mkdir -p ~/.t3/userdata; [ -s $f ] || echo '{}' > $f
-    if ! jq -e 'has("autoUpdateProviders")' $f >/dev/null; then jq '.autoUpdateProviders = true' $f > $f.new && mv $f.new $f; fi
-    systemctl --user start t3code.service
-  '';
+  aptSetup = pkgs.writeShellApplication {
+    name = "agent-apt";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      missing=0
+      for l in "$HOME"/.local/state/apt/roots/*; do
+        [ ! -L "$l" ] || [ -e "$l" ] || { missing=1; break; }
+      done
+      [ "$missing" = 1 ] || exit 0
+      /run/current-system/agent/bin/apt senorvps-refresh
+      systemctl --user reset-failed
+      # Services that the agent enabled failed at the start of the session, when their programs were not here yet
+      for u in "$HOME"/.config/systemd/user/{default,multi-user}.target.wants/*; do [ ! -L "$u" ] || systemctl --user --no-block start "''${u##*/}" || true; done
+    '';
+  };
+  t3Setup = pkgs.writeShellApplication {
+    name = "agent-t3";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+      pkgs.systemd
+    ];
+    text = ''
+      # After a restore: the version that wrote the data, never an older one
+      had=$(jq -r '.activeVersion // empty' "$HOME/.t3/runtime/service-state.json" 2>/dev/null || true)
+      if [ ! -x "$HOME/.local/bin/t3" ] || { [ -n "$had" ] && [ ! -x "$HOME/.t3/runtime/versions/$had/t3" ]; }; then
+        t=$(mktemp -d)
+        trap 'rm -rf -- "''${t:?}"' EXIT
+        curl -fsSL https://t3.codes/install.sh -o "$t/install.sh"
+        v=''${had:-}
+        [ -n "$v" ] || v=${lib.escapeShellArg config.vps.agents.t3_first}
+        T3CODE_VERSION="$v" bash "$t/install.sh"
+        rm -rf -- "''${t:?}"
+        trap - EXIT
+      fi
+      [ -e "$HOME/.config/systemd/user/t3code.service" ] || "$HOME/.local/bin/t3" service install
+      # T3 updates Claude, Codex and the other providers itself, when no chat is running and a release is a day old. A person's own choice stays.
+      f=$HOME/.t3/userdata/settings.json
+      mkdir -p "$HOME/.t3/userdata"
+      [ -s "$f" ] || echo '{}' > "$f"
+      jq '
+        (if type == "object" then . else {} end)
+        | ({ autoUpdateProviders: true, deleteOldToolCalls: true } + .)
+        | .storageCleanup = (
+            {
+              browserArtifactsAfterDays: 14,
+              logsAfterDays: 14,
+              worktreeAfterDays: 14,
+              worktreeSettledAfterDays: 7,
+              worktreeOnDelete: true,
+              worktreeOnMerge: true,
+              worktreeUnchanged: true
+            }
+            + (if (.storageCleanup | type) == "object" then .storageCleanup else {} end)
+          )
+      ' "$f" > "$f.new"
+      mv "$f.new" "$f"
+      systemctl --user start t3code.service
+    '';
+  };
+  rustUpdate = pkgs.writeShellApplication {
+    name = "agent-rust-update";
+    text = ''
+      [ -x "$HOME/.cargo/bin/rustup" ] || exit 0
+      "$HOME/.cargo/bin/rustup" update
+    '';
+  };
   oneshot = script: {
     wantedBy = [ "default.target" ];
     path = [
@@ -196,7 +327,7 @@ let
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      ExecStart = script;
+      ExecStart = lib.getExe script;
       Restart = "on-failure";
       RestartSec = 15;
       TimeoutStartSec = 1200;
@@ -241,14 +372,24 @@ in
     ''
     + lib.concatStrings (lib.mapAttrsToList (k: v: "${k}=${v}\n") config.vps.agent.env);
     vps.agent.shell = ''
-      case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac
+      case ":$PATH:" in *":$HOME/.local/share/node-shims:$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/bin:$PATH";; esac
       if [ "$UID" = 1000 ]; then
         # Over SSH the agent sees the server's /usr, so its own folder is named here
-        [ -w /usr/bin ] || case ":$PATH:" in *":$HOME/.local/state/root/usr/bin:"*) ;; *) export PATH="$HOME/.local/bin:/run/wrappers/bin:$HOME/.local/state/root/usr/bin:$PATH";; esac
+        [ -w /usr/bin ] || case ":$PATH:" in *":$HOME/.local/state/root/usr/bin:"*) ;; *) export PATH="$HOME/.local/share/node-shims:$HOME/.local/bin:/run/wrappers/bin:$HOME/.local/state/root/usr/bin:$PATH";; esac
         # Cron, and programs that start a shell with an empty environment
         case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="${agentPath}:$PATH";; esac
         command_not_found_handle() { vps-first-use "$@"; }
       fi'';
+    systemd.user.services.agent-rust-update = {
+      path = [
+        "/home/agent/.local"
+        "/run/current-system/sw"
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe rustUpdate;
+      };
+    };
     environment.variables = lib.mapAttrs (_: lib.mkForce) config.vps.agent.env // {
       BASH_ENV = "/etc/agent-shell.sh";
     };
@@ -294,7 +435,7 @@ in
       ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${homeSetup} update";
+        ExecStart = "${lib.getExe homeSetup} update";
       };
     };
     systemd.user.services.agent-apt = oneshot aptSetup;
@@ -364,7 +505,7 @@ in
         zip
         file
         vps.bun
-        gcc
+        (if config.vps.release.tuned_gcc then vps.gcc else gcc)
         gnumake
         cmake
         pkg-config

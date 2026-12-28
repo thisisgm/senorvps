@@ -5,7 +5,7 @@
 set -uo pipefail
 STATE=$HOME/.local/state/apt        # one folder per package; also what the backup and the update read
 MIRROR=https://archive.ubuntu.com/ubuntu
-mkdir -p "$STATE/pkgs" "$STATE/roots"
+mkdir -p "$STATE/pkgs" "$STATE/roots" "$STATE/files"
 self=$(basename "$0")
 # Over SSH /usr is the server's own. T3's service manager is where the agent's /usr is.
 [ -w /usr/bin ] || exec systemd-run --user --same-dir --quiet --collect --wait --pipe -- "/usr/bin/$self" "$@"
@@ -52,8 +52,9 @@ install_nix() { # <ubuntu name> <attributes> <files to expect>
   done
 }
 
-unpack_deb() { # <file> [auto]: programs from .deb files run through nix-ld, like any downloaded program
-  local t d l how; t=$(mktemp -d); dpkg-deb -x "$1" "$t" || return 1
+unpack_deb() { # <file> [auto] [package name]: programs from .deb files run through nix-ld, like any downloaded program
+  local t d l how pkg=${3:-}; t=$(mktemp -d); dpkg-deb -x "$1" "$t" || return 1
+  [ -n "$pkg" ] || pkg=$(dpkg-deb -f "$1" Package 2>/dev/null || true)
   # What the agent asked for replaces what is there. What it only needs fills gaps.
   if [ "${2:-}" = auto ]; then how=--skip-old-files; else how=--overwrite-dir; fi
   for d in bin sbin lib; do [ ! -d "$t/$d" ] || { mkdir -p "$t/usr/$d"; cp -a "$t/$d/." "$t/usr/$d/"; }; done
@@ -61,7 +62,11 @@ unpack_deb() { # <file> [auto]: programs from .deb files run through nix-ld, lik
   (cd "$t" && find usr -type d) | while read -r d; do
     case $(readlink "/$d") in /*) l=$(readlink "/$d"); rm -f -- "/$d"; mkdir "/$d"; [ ! -d "$l" ] || cp -rs --no-preserve=mode "$l/." "/$d/" ;; esac
   done
-  for d in usr opt srv; do [ ! -d "$t/$d" ] || tar -C "$t/$d" -c . | tar -C "/$d" -x --no-same-owner --keep-directory-symlink $how || return 1; done
+  for d in usr opt srv; do [ ! -d "$t/$d" ] || tar -C "$t/$d" -c . | tar -C "/$d" -x --no-same-owner --keep-directory-symlink "$how" || return 1; done
+  if [ -n "$pkg" ]; then
+    mkdir -p "$STATE/files"
+    (cd "$t" && find usr opt srv -mindepth 1 2>/dev/null | sort) > "$STATE/files/$pkg.list"
+  fi
   chmod -R u+w "$t"; rm -rf -- "${t:?}"
 }
 
@@ -86,7 +91,7 @@ download_all() {
 install_deb() { # <ubuntu name> <path and hash> <dependencies> [auto]: Ubuntu's own file
   local f r; for f in $3; do [ -n "$(row "$f")" ] && { install_one "$f" auto || return; }; done
   f=$STATE/debs/${2#* }; mkdir -p "$STATE/debs"; good() { echo "${2#* }  $f" | sha256sum -c --quiet - >/dev/null 2>&1; }
-  good "$@" || { curl -fsSL -o "$f" "$MIRROR/${2% *}"; good "$@"; } && unpack_deb "$f" "${4:-}"; r=$?; rm -f -- "$f"
+  good "$@" || { curl -fsSL -o "$f" "$MIRROR/${2% *}"; good "$@"; } && unpack_deb "$f" "${4:-}" "$(clean_name "$1")"; r=$?; rm -f -- "$f"
   [ $r = 0 ] || fail "Failed to fetch $1"
 }
 
@@ -143,11 +148,35 @@ alias_names() {
 }
 
 service_of() { case $1 in postgresql*) echo postgresql ;; redis | redis-server) echo redis-server ;; mysql-server | mariadb-server) echo mariadb ;; nginx*) echo nginx ;; *) echo "none-$1" ;; esac; }
-start_service() { systemctl --user enable --now "$1" >/dev/null 2>"$STATE/error" || fail "$1 is installed, but its service does not start: $(tail -n1 "$STATE/error")"; }
+start_service() {
+  local u=$1 svc=/etc/systemd/user/$1.service wants=$HOME/.config/systemd/user/default.target.wants
+  if [ -e "$svc" ]; then
+    # A systemd.packages unit lives in the immutable store. Link to its stable /etc path, never to the old store path.
+    mkdir -p "$wants"
+    ln -sfn "$svc" "$wants/$u.service"
+    systemctl --user daemon-reload >/dev/null 2>"$STATE/error" || { fail "$1 is installed, but its service does not load: $(tail -n1 "$STATE/error")"; return; }
+    systemctl --user start "$u" >/dev/null 2>"$STATE/error" || { fail "$1 is installed, but its service does not start: $(tail -n1 "$STATE/error")"; return; }
+  else
+    systemctl --user enable --now "$u" >/dev/null 2>"$STATE/error" || fail "$1 is installed, but its service does not start: $(tail -n1 "$STATE/error")"
+  fi
+}
 
 remove_one() { # links that now lead nowhere go with the package
-  local p a; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] || { say "Package '$p' is not installed, so not removed"; return 0; }
-  systemctl --user disable --now "$(service_of "$p")" >/dev/null 2>&1; rm -f -- "$STATE/pkgs/$p"
+  local p a f u; p=$(clean_name "$1"); [ -e "$STATE/pkgs/$p" ] || { say "Package '$p' is not installed, so not removed"; return 0; }
+  u=$(service_of "$p")
+  rm -f -- "$HOME/.config/systemd/user/default.target.wants/$u.service" "$HOME/.config/systemd/user/multi-user.target.wants/$u.service"
+  systemctl --user disable --now "$u" >/dev/null 2>&1 || true
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if [ -e "$STATE/files/$p.list" ]; then
+    while IFS= read -r f; do
+      case "$f" in usr/* | opt/* | srv/*) ;; *) continue ;; esac
+      case "/$f" in */../* | */..) continue ;; esac
+      if [ -L "/$f" ] || [ -f "/$f" ]; then rm -f -- "/$f"
+      elif [ -d "/$f" ]; then rmdir --ignore-fail-on-non-empty "/$f" 2>/dev/null || true; fi
+    done < <(sort -r "$STATE/files/$p.list")
+    rm -f -- "$STATE/files/$p.list"
+  fi
+  rm -f -- "$STATE/pkgs/$p"
   for a in $(row "$p" | awk -F'\t' '$2 == "nix" {print $3}'); do
     # Another package can use the same Nix package
     for f in "$STATE"/pkgs/*; do [ -e "$f" ] && row "$(basename "$f")" | awk -F'\t' '$2 == "nix" {print $3}' | tr ' ' '\n' | grep -qx "$a" && continue 2; done
@@ -167,22 +196,141 @@ refresh() {
 installed() { ls "$STATE/pkgs"; }
 is_installed() { [ -e "$STATE/pkgs/$1" ] || [ "$(row "$1" | cut -f2)" = base ]; }
 
+root_owner() { # <attr>
+  local m a
+  for m in "$STATE"/pkgs/*; do
+    [ -e "$m" ] || continue
+    a=$(row "$(basename "$m")" | cut -f3)
+    case " $a " in *" $1 "*) basename "$m"; return 0 ;; esac
+  done
+  printf '%s\n' "$1"
+}
+
 dpkg_main() {
   case ${1:-} in
     --print-architecture) echo amd64 ;; --print-foreign-architectures) ;; --version) echo "Debian 'dpkg' package management program version 1.23.0 (amd64)." ;;
-    -i | --install) shift; local f d; for f in "$@"; do
+    -i | --install) shift; local f d pkg; for f in "$@"; do
+        pkg=$(dpkg-deb -f "$f" Package)
         for d in $(dpkg-deb -f "$f" Depends | tr ',' '\n' | sed 's/[ (|].*//;s/^ *//' | sort -u) $(dpkg-deb -f "$f" Depends | tr ',' '\n' | sed -E 's/^ +//;s/[ (|].*//' | sort -u); do [ -n "$(row "$d")" ] && install_one "$d" auto; done
-        unpack_deb "$f" || return; echo manual > "$STATE/pkgs/$(dpkg-deb -f "$f" Package)"; done ;;
+        unpack_deb "$f" "" "$pkg" || return; echo manual > "$STATE/pkgs/$pkg"; done ;;
     -s | --status | -W | --show) shift; local p r=0; for p in "$@"; do case $p in -*) continue ;; esac
         if is_installed "$p"; then printf 'Package: %s\nStatus: install ok installed\nArchitecture: amd64\n' "$p"; else echo "dpkg-query: package '$p' is not installed" >&2; r=1; fi; done; return $r ;;
     -l | --list) shift; local p r=0; if [ $# = 0 ]; then installed | sed 's/^/ii  /;s/$/  nix  amd64/'; return; fi
         for p in "$@"; do if is_installed "$p"; then echo "ii  $p  nix  amd64"; else echo "dpkg-query: no packages found matching $p" >&2; r=1; fi; done; return $r ;;
+    -L | --listfiles) shift; local p f a line kind what found r=0; for p in "$@"; do
+        p=$(clean_name "$p")
+        if [ -e "$STATE/files/$p.list" ]; then sed 's|^|/|' "$STATE/files/$p.list"; continue; fi
+        found=0; line=$(row "$p") || true; kind=$(cut -f2 <<<"$line"); what=$(cut -f3 <<<"$line")
+        if [ "$kind" = nix ] || [ "$kind" = meta ]; then
+          for a in $what; do
+            for f in "$STATE"/roots/"$a".*; do
+              [ -e "$f" ] || [ -L "$f" ] || continue
+              readlink -f "$f" || printf '%s\n' "$f"
+              found=1
+            done
+          done
+        fi
+        [ "$found" = 1 ] || { echo "dpkg-query: package '$p' is not installed" >&2; r=1; }
+      done; return $r ;;
+    -S | --search) shift; local pat rel l pkg f target attr owner found p r=0; for pat in "$@"; do
+        found=0; rel=${pat#/}
+        for l in "$STATE"/files/*.list; do
+          [ -e "$l" ] || continue; pkg=$(basename "$l" .list)
+          while IFS= read -r f; do
+            case "/$f" in *"$pat"*) printf '%s: /%s\n' "$pkg" "$f"; found=1 ;; esac
+          done < "$l"
+        done
+        for f in "$STATE"/roots/*; do
+          [ -e "$f" ] || [ -L "$f" ] || continue
+          target=$(readlink -f "$f" 2>/dev/null || true); [ -n "$target" ] || continue
+          attr=${f##*/}; attr=${attr%.*}; owner=$(root_owner "$attr")
+          case "$target" in *"$pat"*) printf '%s: %s\n' "$owner" "$target"; found=1 ;; esac
+          [ ! -d "$target" ] || [ -z "$rel" ] || while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            printf '%s: %s\n' "$owner" "$p"; found=1
+          done < <(find "$target" \( -type f -o -type l \) -path "*$rel*" 2>/dev/null)
+        done
+        [ "$found" = 1 ] || { echo "dpkg-query: no path found matching pattern $pat" >&2; r=1; }
+      done; return $r ;;
     --configure | --add-architecture) ;;
     *) dpkg-deb "$@" ;;
   esac
 }
 
-case $self in dpkg | dpkg-query) dpkg_main "$@"; exit ;; add-apt-repository | apt-key) exit 0 ;; esac
+apt_mark() {
+  local cmd=${1:-} p status
+  [ $# -gt 0 ] && shift
+  case $cmd in
+    showmanual)
+      for p in "$STATE"/pkgs/*; do
+        [ -e "$p" ] || continue
+        status=$(cat "$p")
+        if [ "$status" != manual ]; then continue; fi
+        basename "$p"
+      done ;;
+    showauto)
+      for p in "$STATE"/pkgs/*; do
+        [ -e "$p" ] || continue
+        status=$(cat "$p")
+        if [ "$status" = manual ]; then continue; fi
+        basename "$p"
+      done ;;
+    showhold) ;;
+    manual | auto)
+      for p in "$@"; do
+        p=$(clean_name "$p")
+        [ ! -e "$STATE/pkgs/$p" ] || echo "$cmd" > "$STATE/pkgs/$p"
+      done ;;
+    hold | unhold) ;;
+    *) return 0 ;;
+  esac
+}
+
+update_alternatives() {
+  local link name path store=$STATE/alternatives
+  case ${1:-} in
+    --install)
+      shift
+      [ $# -ge 3 ] || return 0
+      link=$1; name=$2; path=$3
+      mkdir -p "$store" "$(dirname "$link")"
+      printf '%s\n' "$link" > "$store/$name.link"
+      [ -e "$path" ] || [ -L "$path" ] || return 0
+      ln -sfn "$path" "$link" ;;
+    --set)
+      shift
+      [ $# -ge 2 ] || return 0
+      name=$1; path=$2
+      if [ ! -L "$name" ] && [ -e "$store/$name.link" ]; then link=$(cat "$store/$name.link"); else link=$name; fi
+      mkdir -p "$(dirname "$link")"
+      ln -sfn "$path" "$link" ;;
+    --remove)
+      shift
+      [ $# -ge 1 ] || return 0
+      if [ -e "$store/$1.link" ]; then link=$(cat "$store/$1.link"); [ ! -L "$link" ] || rm -f -- "$link"; rm -f -- "$store/$1.link"; fi ;;
+    --auto) return 0 ;;
+    --display | --query)
+      shift
+      [ $# -ge 1 ] || return 0
+      name=$1
+      if [ -L "$name" ]; then link=$name; elif [ -e "$store/$name.link" ]; then link=$(cat "$store/$name.link"); else return 0; fi
+      [ ! -L "$link" ] || printf '%s: %s\n' "$link" "$(readlink "$link")" ;;
+    --list)
+      shift
+      [ $# -ge 1 ] || return 0
+      name=$1
+      if [ -L "$name" ]; then link=$name; elif [ -e "$store/$name.link" ]; then link=$(cat "$store/$name.link"); else return 0; fi
+      [ ! -L "$link" ] || readlink "$link" ;;
+    --get-selections) return 0 ;;
+  esac
+}
+
+case $self in
+  dpkg | dpkg-query) dpkg_main "$@"; exit ;;
+  add-apt-repository | apt-key | dpkg-reconfigure) exit 0 ;;
+  apt-mark) apt_mark "$@"; exit ;;
+  update-alternatives) update_alternatives "$@"; exit ;;
+esac
 
 cmd=""; names=(); QUIET=0; DRY=0
 while [ $# -gt 0 ]; do
