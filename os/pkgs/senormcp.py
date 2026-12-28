@@ -2,6 +2,7 @@
 """SenorVPS MCP stdio server: MCP Skills extension and compact read-only tools."""
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -10,7 +11,18 @@ import shutil
 import stat
 import sys
 
-DEFAULT_PROTOCOL_VERSION = "2026-07-28"
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+SUPPORTED_PROTOCOLS = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+DEFAULT_PROTOCOL = "2025-11-25"
 DEFAULT_SKILLS_DIR = "/run/current-system/sw/share/senorvps/skills"
 SKILL_PREFIX = "skill://senorvps/"
 RESOURCE_TTL_MS = 300000
@@ -134,18 +146,33 @@ def _split_inline_list(body):
     return items
 
 
-def parse_frontmatter(text):
-    lines = text.splitlines()
-    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
-        return {}
-    end = None
-    for index in range(1, len(lines)):
-        if lines[index].strip() == "---":
-            end = index
-            break
-    if end is None:
-        return {}
+def _yaml_key(key):
+    if isinstance(key, str):
+        return key
+    if isinstance(key, (datetime.date, datetime.datetime)):
+        return key.isoformat()
+    if isinstance(key, bool):
+        return "true" if key else "false"
+    if key is None:
+        return "null"
+    return str(key)
 
+
+def _json_ready(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {
+            _yaml_key(key): _json_ready(item) for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_frontmatter_stdlib(lines, end):
     result = {}
     current_key = None
     index = 1
@@ -202,6 +229,31 @@ def parse_frontmatter(text):
             result[key] = _parse_scalar(rest)
         index += 1
     return result
+
+
+def parse_frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
+        return {}
+    end = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            end = index
+            break
+    if end is None:
+        return {}
+    block = "\n".join(lines[1:end])
+    if yaml is not None:
+        try:
+            data = yaml.safe_load(block)
+        except (yaml.YAMLError, RecursionError, ValueError):
+            return {}
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return _json_ready(data)
+    return _parse_frontmatter_stdlib(lines, end)
 
 
 def _mime_type(relpath):
@@ -554,9 +606,11 @@ def handle_request(message, catalog):
 
 def dispatch(method, params, catalog):
     if method == "initialize":
-        protocol = params.get("protocolVersion", DEFAULT_PROTOCOL_VERSION)
+        protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
         if not isinstance(protocol, str):
             raise RpcError(-32602, "Invalid params")
+        if protocol not in SUPPORTED_PROTOCOLS:
+            protocol = DEFAULT_PROTOCOL
         return {
             "protocolVersion": protocol,
             "capabilities": {
@@ -658,6 +712,30 @@ def _resolve_skills_dir(arg_dir):
     return candidates[0]
 
 
+def _json_nesting_exceeded(text, limit=512):
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--skills-dir", default=None)
@@ -668,7 +746,7 @@ def main(argv=None):
     stdin = sys.stdin.buffer
 
     def send(payload):
-        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
         stdout.write(data.encode("utf-8") + b"\n")
         stdout.flush()
 
@@ -676,8 +754,12 @@ def main(argv=None):
         if not raw_line.strip():
             continue
         try:
-            message = json.loads(raw_line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            text = raw_line.decode("utf-8")
+            if _json_nesting_exceeded(text):
+                send(_error(None, -32700, "Parse error"))
+                continue
+            message = json.loads(text)
+        except (UnicodeDecodeError, ValueError, RecursionError):
             send(_error(None, -32700, "Parse error"))
             continue
         response = handle_request(message, catalog)

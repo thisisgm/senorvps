@@ -153,7 +153,19 @@ let
       # Local SenorVPS skills for every harness. Never replace a skill the agent or user created.
       skills=/run/current-system/sw/share/senorvps/skills
       for d in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.config/opencode/skills" "$HOME/.pi/agent/skills"; do
-        mkdir -p "$d"
+        mkdir -p "$d" 2>/dev/null || { echo "agent-home: skipping $d" >&2; continue; }
+        if [ -d "$d" ] && [ ! -L "$d" ]; then
+          for old in "$d"/*; do
+            if [ -L "$old" ] && [ ! -e "$old" ]; then
+              target=$(readlink -- "$old" 2>/dev/null || true)
+              case "$target" in
+                /run/current-system/sw/share/senorvps/skills/* | /nix/store/*-senormcp-*/share/senorvps/skills/*)
+                  rm -f -- "$old" || echo "agent-home: warning: failed to remove $old" >&2
+                  ;;
+              esac
+            fi
+          done
+        fi
         for s in "$skills"/*; do
           [ -d "$s" ] || continue
           name=''${s##*/}
@@ -161,10 +173,10 @@ let
           if [ -L "$dst" ]; then
             target=$(readlink -- "$dst")
             case "$target" in
-              /run/current-system/* | /nix/store/*) ln -sfn -- "$s" "$dst" ;;
+              /run/current-system/* | /nix/store/*) ln -sfn -- "$s" "$dst" || echo "agent-home: warning: failed to link $dst" >&2 ;;
             esac
           elif [ ! -e "$dst" ]; then
-            ln -s -- "$s" "$dst"
+            ln -s -- "$s" "$dst" || echo "agent-home: warning: failed to link $dst" >&2
           fi
         done
       done
@@ -239,8 +251,12 @@ let
         CODEX_NON_INTERACTIVE=1 bash "$t/codex-install.sh"
       fi
       jq -e '.mcpServers.desktop' "$HOME/.claude.json" >/dev/null 2>&1 || "$HOME/.local/bin/claude" mcp add --scope user desktop -- /usr/bin/agent-screen-mcp
-      if [ -x "$HOME/.local/bin/claude" ] && ! jq -e '.mcpServers.senormcp' "$HOME/.claude.json" >/dev/null 2>&1; then
-        "$HOME/.local/bin/claude" mcp add --scope user senormcp -- /usr/bin/senormcp
+      marker=$HOME/.claude/.senorvps-mcp-v1
+      if [ -x "$HOME/.local/bin/claude" ] && [ ! -e "$marker" ]; then
+        if jq -e '.mcpServers.senormcp' "$HOME/.claude.json" >/dev/null 2>&1 || "$HOME/.local/bin/claude" mcp add --scope user senormcp -- /usr/bin/senormcp; then
+          mkdir -p "$HOME/.claude"
+          touch -- "$marker"
+        fi
       fi
     '';
   };
@@ -617,7 +633,14 @@ in
         xdotool
         xvfb-run
       ]
-      ++ lib.attrVals (lib.attrNames (removeAttrs (lib.importJSON ./pkgs/newest.json) [ "bun" ])) vps;
+      ++ lib.attrVals (lib.attrNames (
+        removeAttrs (lib.importJSON ./pkgs/newest.json) [
+          "bun"
+          "git"
+          "agent-browser"
+          "blood"
+        ]
+      )) vps;
 
     # The kernel stops the greediest agent first; SSH, Tailscale and T3 keep memory and CPU.
     systemd.slices.user.sliceConfig.MemoryLow = "512M";

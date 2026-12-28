@@ -5,6 +5,9 @@
   makeBinaryWrapper,
   python3,
 }:
+let
+  pythonEnv = python3.withPackages (ps: [ ps.pyyaml ]);
+in
 stdenvNoCC.mkDerivation {
   pname = "senormcp";
   version = "1.0.0";
@@ -18,27 +21,71 @@ stdenvNoCC.mkDerivation {
     install -Dm644 ${./senormcp.py} "$out/share/senorvps/senormcp.py"
     cp -r ${../agent/skills} "$out/share/senorvps/skills"
     chmod -R u+w "$out/share/senorvps/skills"
-    makeBinaryWrapper ${python3}/bin/python3 "$out/bin/senormcp" \
+    makeBinaryWrapper ${pythonEnv}/bin/python3 "$out/bin/senormcp" \
       --add-flags "$out/share/senorvps/senormcp.py --skills-dir $out/share/senorvps/skills"
     runHook postInstall
   '';
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    ${python3}/bin/python3 - "$out/bin/senormcp" "$out/share/senorvps/skills" <<'PY'
+    ${pythonEnv}/bin/python3 - "$out/bin/senormcp" "$out/share/senorvps/skills" "$out/share/senorvps/senormcp.py" <<'PY'
     import hashlib
+    import importlib.util
     import json
     import os
     import subprocess
     import sys
+    import yaml
 
     server_bin = sys.argv[1]
     skills_dir = sys.argv[2]
+    script_path = sys.argv[3]
     expected = [
         "senorvps-browser-and-screens",
         "senorvps-environment",
         "senorvps-services-and-databases",
     ]
+
+    spec = importlib.util.spec_from_file_location("senormcp", script_path)
+    senormcp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(senormcp)
+    assert senormcp.yaml is not None, "PyYAML must be available to the server"
+    frontmatter_doc = """---
+    name: nested-skill
+    description: "quoted: value"
+    enabled: true
+    retries: 3
+    ratio: 0.5
+    tags:
+      - alpha
+      - beta
+    metadata:
+      owner: "platform"
+      active: false
+      levels: [1, 2, 3]
+    # comment inside frontmatter
+    nested:
+      deep:
+        count: 7
+        label: ok
+    ---
+    body
+    """
+    frontmatter_lines = frontmatter_doc.splitlines()
+    closing = frontmatter_lines.index("---", 1)
+    yaml_block = "\n".join(frontmatter_lines[1:closing])
+    expected_frontmatter = yaml.safe_load(yaml_block)
+    parsed_frontmatter = senormcp.parse_frontmatter(frontmatter_doc)
+    assert parsed_frontmatter == expected_frontmatter, (
+        parsed_frontmatter,
+        expected_frontmatter,
+    )
+    assert parsed_frontmatter["enabled"] is True, parsed_frontmatter
+    assert parsed_frontmatter["metadata"]["active"] is False, parsed_frontmatter
+    assert parsed_frontmatter["metadata"]["levels"] == [1, 2, 3], parsed_frontmatter
+    assert parsed_frontmatter["nested"]["deep"]["count"] == 7, parsed_frontmatter
+    dated = senormcp.parse_frontmatter("---\nwhen: 2025-11-25\n---\n")
+    assert dated == {"when": "2025-11-25"}, dated
 
     proc = subprocess.Popen(
         [server_bin],
@@ -74,12 +121,12 @@ stdenvNoCC.mkDerivation {
     init = rpc(
         "initialize",
         {
-            "protocolVersion": "2026-07-28",
+            "protocolVersion": "2025-11-25",
             "capabilities": {},
             "clientInfo": {"name": "senormcp-check", "version": "1"},
         },
     )
-    assert init["result"]["protocolVersion"] == "2026-07-28", init
+    assert init["result"]["protocolVersion"] == "2025-11-25", init
     assert init["result"]["serverInfo"] == {
         "name": "senormcp",
         "version": "1.0.0",
@@ -93,6 +140,25 @@ stdenvNoCC.mkDerivation {
     proc.stdin.write("\n")
     proc.stdin.flush()
     assert rpc("ping")["result"] == {}
+
+    bogus_init = rpc(
+        "initialize",
+        {
+            "protocolVersion": "1900-01-01",
+            "capabilities": {},
+            "clientInfo": {"name": "senormcp-check", "version": "1"},
+        },
+    )
+    assert bogus_init["result"]["protocolVersion"] == "2025-11-25", bogus_init
+    default_init = rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "senormcp-check", "version": "1"},
+        },
+    )
+    assert default_init["result"]["protocolVersion"] == "2025-11-25", default_init
 
     listed = rpc("skills/list")
     result = listed["result"]
@@ -177,6 +243,32 @@ stdenvNoCC.mkDerivation {
         {"name": "skill_read", "arguments": {"name": "../../etc/passwd"}},
     )
     assert unknown_reply["result"]["isError"] is True, unknown_reply
+
+    def send_raw(line):
+        proc.stdin.write(line + "\n")
+        proc.stdin.flush()
+
+    surrogate_reply = rpc(
+        "tools/call",
+        {"name": "skill_read", "arguments": {"name": "\ud800"}},
+    )
+    assert surrogate_reply["result"]["isError"] is True, surrogate_reply
+    assert rpc("ping")["result"] == {}
+
+    send_raw('{"jsonrpc":"2.0","id":' + "9" * 5000 + ',"method":"ping"}')
+    big_id_reply = read_response()
+    assert big_id_reply["error"]["code"] == -32700, big_id_reply
+    assert rpc("ping")["result"] == {}
+
+    send_raw(
+        '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":'
+        + "[" * 1500
+        + "]" * 1500
+        + "}}"
+    )
+    deep_reply = read_response()
+    assert deep_reply["error"]["code"] == -32700, deep_reply
+    assert rpc("ping")["result"] == {}
 
     proc.stdin.close()
     code = proc.wait(timeout=10)

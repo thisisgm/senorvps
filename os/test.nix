@@ -63,7 +63,8 @@ pkgs.testers.runNixOSTest {
         out = json.loads(line)
         assert out["id"] == i, out
         return out
-    init = rpc(1, "initialize", {"protocolVersion": "2026-07-28", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    init = rpc(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    assert init["result"]["protocolVersion"] == "2025-11-25", init
     caps = init["result"]["capabilities"]
     assert "io.modelcontextprotocol/skills" in caps["extensions"], caps
     assert "resources" in caps and "tools" in caps, caps
