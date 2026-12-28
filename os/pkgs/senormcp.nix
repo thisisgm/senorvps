@@ -197,6 +197,24 @@ stdenvNoCC.mkDerivation {
         },
     )
     assert bogus_init["result"]["protocolVersion"] == "2026-07-28", bogus_init
+    bad_meta_init = rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "senormcp-check", "version": "1"},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "1900-01-01"
+            },
+        },
+    )
+    assert bad_meta_init["error"]["code"] == -32022, bad_meta_init
+    assert (
+        "2026-07-28" in bad_meta_init["error"]["data"]["supported"]
+    ), bad_meta_init
+    assert (
+        bad_meta_init["error"]["data"]["requested"] == "1900-01-01"
+    ), bad_meta_init
 
     listed = rpc("skills/list")
     result = listed["result"]

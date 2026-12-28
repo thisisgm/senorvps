@@ -650,17 +650,6 @@ def handle_request(message, catalog):
 
 
 def dispatch(method, params, catalog):
-    if method == "initialize":
-        protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
-        if not isinstance(protocol, str):
-            raise RpcError(-32602, "Invalid params")
-        if protocol not in SUPPORTED_PROTOCOLS:
-            protocol = DEFAULT_PROTOCOL
-        return {
-            "protocolVersion": protocol,
-            "capabilities": _server_capabilities(),
-            "serverInfo": dict(SERVER_INFO),
-        }
     if isinstance(params, dict):
         meta = params.get("_meta")
         if isinstance(meta, dict) and "io.modelcontextprotocol/protocolVersion" in meta:
@@ -674,6 +663,17 @@ def dispatch(method, params, catalog):
                         "requested": req_ver,
                     },
                 )
+    if method == "initialize":
+        protocol = params.get("protocolVersion", DEFAULT_PROTOCOL)
+        if not isinstance(protocol, str):
+            raise RpcError(-32602, "Invalid params")
+        if protocol not in SUPPORTED_PROTOCOLS:
+            protocol = DEFAULT_PROTOCOL
+        return {
+            "protocolVersion": protocol,
+            "capabilities": _server_capabilities(),
+            "serverInfo": dict(SERVER_INFO),
+        }
     if method == "server/discover":
         return {
             "resultType": "complete",

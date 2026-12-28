@@ -19,6 +19,12 @@ if [ ! -f "rel/$v.json.minisig" ] || [ ! -r "rel/$v.json.minisig" ]; then
   exit 1
 fi
 mkdir -p pub/channel/releases
+lockdir="pub/channel/.publish.lock"
+mkdir "$lockdir" 2>/dev/null || {
+  echo "another publish is running" >&2
+  exit 1
+}
+trap 'rm -f -- "pub/channel/releases/$v.json.tmp.$$" "pub/channel/releases/$v.json.minisig.tmp.$$" "pub/channel/latest.tmp.$$" "pub/channel/release.json.tmp.$$" "pub/channel/release.json.minisig.tmp.$$"; rmdir "$lockdir" 2>/dev/null || true' EXIT INT TERM
 release_json="pub/channel/releases/$v.json"
 release_sig="pub/channel/releases/$v.json.minisig"
 if [ -e "$release_json" ] || [ -e "$release_sig" ]; then
@@ -31,15 +37,15 @@ if [ -e "$release_json" ] || [ -e "$release_sig" ]; then
     exit 1
   fi
 else
-  cp -- "rel/$v.json" "$release_json.tmp"
-  cp -- "rel/$v.json.minisig" "$release_sig.tmp"
-  mv -f -- "$release_json.tmp" "$release_json"
-  mv -f -- "$release_sig.tmp" "$release_sig"
+  cp -- "rel/$v.json" "$release_json.tmp.$$"
+  cp -- "rel/$v.json.minisig" "$release_sig.tmp.$$"
+  mv -f -- "$release_json.tmp.$$" "$release_json"
+  mv -f -- "$release_sig.tmp.$$" "$release_sig"
 fi
-printf '%s\n' "$v" > pub/channel/latest.tmp
-mv -f pub/channel/latest.tmp pub/channel/latest
-cp -- "rel/$v.json" pub/channel/release.json.tmp
-cp -- "rel/$v.json.minisig" pub/channel/release.json.minisig.tmp
-mv -f -- pub/channel/release.json.tmp pub/channel/release.json
-mv -f -- pub/channel/release.json.minisig.tmp pub/channel/release.json.minisig
+printf '%s\n' "$v" > "pub/channel/latest.tmp.$$"
+mv -f "pub/channel/latest.tmp.$$" pub/channel/latest
+cp -- "rel/$v.json" "pub/channel/release.json.tmp.$$"
+cp -- "rel/$v.json.minisig" "pub/channel/release.json.minisig.tmp.$$"
+mv -f -- "pub/channel/release.json.tmp.$$" pub/channel/release.json
+mv -f -- "pub/channel/release.json.minisig.tmp.$$" pub/channel/release.json.minisig
 cat "pub/channel/releases/$v.json"
