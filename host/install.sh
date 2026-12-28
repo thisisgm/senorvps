@@ -84,7 +84,7 @@ else:
         dra=r.get("protocol")=="ra"
         d,g=route_hop(r, need_gw=not dra)
         if d:
-            dev,g6,ra=d,g,dra
+            dev,g6,ra=d,(None if dra else g),dra
             break
     if rs6 and not dev:
         print("no usable IPv6 default route gateway: stop", file=sys.stderr)
