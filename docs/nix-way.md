@@ -28,5 +28,6 @@ the chapters of the system manual about updates, switching, start-up, users, cle
 - **Own updater instead of `system.autoUpgrade`.** The official one has no signed release file, no trial start and no way back by itself.
 - **Own boot entries.** They sit beside the old system's boot program, so a failed first start goes back to Ubuntu or Debian. The official ones replace it.
 - **One start-up script stays:** it shows running agents the new `/etc`. It must run before their services reload, and nothing declared runs at that moment.
+- **One small activation line creates `/usr/bin`:** systemd 262 refuses to start if `/usr` is empty on a fresh `tmpfs` `/`, before `systemd-tmpfiles-setup.service` runs. It points `/usr/bin` at the current system, and tmpfiles owns the rest.
 - **Newest programs are the makers' own files,** not built from source. Signed by checksum and tested, days to weeks earlier.
 - **An agent's own world is not declared:** npm, uv, apt and T3's updater write to its home as on any Linux. That is the goal, and backup covers it.

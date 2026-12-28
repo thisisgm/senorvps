@@ -73,6 +73,7 @@ in
     "console=ttyS0,115200"
     "panic=20"
     "boot.panic_on_fail"
+    "systemd.crash_action=reboot"
     "zswap.enabled=1"
     "systemd.gpt_auto=0"
   ];
@@ -84,6 +85,7 @@ in
     serviceConfig.Type = "simple";
     script = "sleep 420; systemctl reboot --force --force";
   };
+  systemd.enableEmergencyMode = false;
 
   # --- root is empty at every boot; only this list survives ---
   fileSystems."/" = {

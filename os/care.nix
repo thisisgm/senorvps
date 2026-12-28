@@ -81,7 +81,10 @@ let
 
   confirm = sh "vps-confirm" ''
     ${say}
-    B=/persist/vps/boot; sys=$(readlink -f $B/trial); old=$(readlink -f $B/current || true)
+    B=/persist/vps/boot; sys=$(readlink -f $B/trial)
+    booted=$(readlink -f /run/booted-system)
+    [ "$booted" = "$sys" ] || { echo "booted system is not the trial system: stop" >&2; exit 1; }
+    old=$(readlink -f $B/current || true)
     if [ -e "$old/init" ] && [ "$old" != "$sys" ]; then ln -sfn "$old" $B/previous; ln -sfn "$old" /nix/var/nix/gcroots/vps-previous; fi
     nix-env -p /nix/var/nix/profiles/system --set "$sys"; vps-boot "$sys" current
     . /persist/vps/disk.env; grub-editenv "$GRUBDIR/grubenv" set vps_default=1; sync; touch /run/vps-confirmed
@@ -245,7 +248,10 @@ in
   systemd.services.vps-trial = {
     wantedBy = [ "multi-user.target" ];
     path = tools ++ path;
-    unitConfig.ConditionKernelCommandLine = "vps.trial";
+    unitConfig = {
+      ConditionKernelCommandLine = "vps.trial";
+      ConditionPathExists = "!/run/vps-confirmed";
+    };
     restartIfChanged = false;
     serviceConfig.Type = "exec";
     script = ''
@@ -259,6 +265,27 @@ in
         echo "VPS-GUARD: nobody confirmed access, going back to the old system" > /dev/console
       fi
       systemctl reboot'';
+  };
+  # Stage-2 fallback if a trial boot stalls before multi-user.target
+  systemd.services.vps-trial-deadline = {
+    wantedBy = [ "sysinit.target" ];
+    path = [
+      pkgs.coreutils
+      pkgs.gnused
+      pkgs.systemd
+    ];
+    unitConfig = {
+      DefaultDependencies = false;
+      ConditionKernelCommandLine = "vps.trial";
+      ConditionPathExists = "!/run/vps-confirmed";
+    };
+    restartIfChanged = false;
+    serviceConfig.Type = "simple";
+    script = ''
+      limit=$(sed -n 's/.*vps.deadline=\([0-9]*\).*/\1/p' /proc/cmdline)
+      sleep "$(( ''${limit:-900} + 120 ))"
+      [ -e /run/vps-confirmed ] || systemctl reboot --force
+    '';
   };
   # Started the known-good version while a trial was open: that trial failed. Skip it.
   systemd.services.vps-trial-failed = {

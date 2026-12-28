@@ -219,6 +219,8 @@ in
     environment.usrbinenv = null;
     system.activationScripts = {
       binsh = lib.mkForce "";
+      # systemd refuses to boot after switch-root if /usr is empty on tmpfs; tmpfiles manages the rest in stage 2
+      usrbin = "mkdir -p /usr; ln -sfn /run/current-system/sw/bin /usr/bin";
       usrbinenv = lib.mkForce "";
     };
     systemd.tmpfiles.settings.agent-paths = lib.mapAttrs (_: to: { "L+".argument = to; }) {
