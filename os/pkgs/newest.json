@@ -134,6 +134,15 @@
       "sha256": "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159"
     }
   },
+  "secretspec": {
+    "version": "0.22.0",
+    "url": "https://github.com/cachix/secretspec/releases/download/v0.22.0/secretspec-x86_64-unknown-linux-musl.tar.xz",
+    "sha256": "a240f2f3875f85fa4837375da3129d181ea4a5f991a71a711ded2a6dad43a3fb",
+    "aarch64": {
+      "url": "https://github.com/cachix/secretspec/releases/download/v0.22.0/secretspec-aarch64-unknown-linux-musl.tar.xz",
+      "sha256": "94e3c053c2f331e2bbae198ea3fa8d60fd41b071fef091e246a2acb27e967765"
+    }
+  },
   "git": {
     "version": "2.98.0",
     "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.98.0.tar.xz",

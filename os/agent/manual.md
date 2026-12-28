@@ -4,6 +4,7 @@
 - `senormcp` (MCP tools and skills) and the local SenorVPS skills describe the server environment, browser and screens, and services.
 - Already here: `rg`, `fd`, `sd`, `ast-grep`, `tokei`, `git`, `gh`, `lazygit`, `delta`, `just`, `shellcheck`, `hyperfine`, `cargo-nextest`, `sccache`, `btop`, `jq`, `yq`, `sort`, `diff`, `wc` (fast shims on PATH), `sqlite3`, `ffmpeg`, `magick`, `vips` (`vips thumbnail in.jpg out.jpg 1200` shrinks big photos about 3 times faster than `magick`), `pdftotext`, `yt-dlp`, `pigz`, `node`, `pnpm`, `bun`, `python3`, `uv`, `go`, `cargo`, `rustc`, `gcc`, `g++`, `mold`, `kache`, `docker`, `podman`, `docker-compose`. Global installs with `npm`, `pnpm`, `bun`, `uv tool`, `pip`, `go install` and `cargo install` work at once in every shell.
 - Use the package manager that the project's lock file names. For Python without one, use `uv`.
+- Project secrets: declare, check, and run with `secretspec` (`secretspec.toml`). Ask for missing secrets via T3 `request_secret`, never print or paste secrets, and call `skill_read("secrets")` for the full flow.
 - Services run as your own user and start again after a restart of the server. PostgreSQL, Redis, MariaDB and nginx start when you install them.
 - Work that must outlive this chat, such as a long build or a dev server: `systemd-run --user -d --unit=<name> --expand-environment=no <command>`. T3 Code can restart at night to update, and stops everything else that you started.
 - Docker commands work (they use Podman).

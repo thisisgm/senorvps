@@ -52,7 +52,7 @@ pkgs.testers.runNixOSTest {
         server.fail("runuser -u agent -- cat /etc/shadow")
     with subtest("tools answer"):
         assert agent("echo [3,4] | jq -c 'map(.+1)'") == "[4,5]"
-        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc cargo-nextest sccache btop; do $t --version || exit 1; done")
+        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc cargo-nextest sccache btop secretspec; do $t --version || exit 1; done")
         agent("echo 'int main(){return 0;}' > m.c && gcc m.c -o m && ./m")
     with subtest("fleet health and status"):
         server.succeed("test -e /etc/vps/fleet.json")
@@ -118,18 +118,22 @@ pkgs.testers.runNixOSTest {
     listed = rpc(5, "skills/list")["result"]
     assert listed["resultType"] == "complete" and listed["ttlMs"] == 300000 and listed["cacheScope"] == "public", listed
     skills = listed["skills"]
-    assert len(skills) == 3, skills
-    tools = rpc(6, "tools/list")["result"]
+    assert len(skills) == 4, skills
+    skill_list_reply = rpc(6, "tools/call", {"name": "skill_list", "arguments": {}})
+    assert skill_list_reply["result"]["resultType"] == "complete", skill_list_reply
+    skill_entries = json.loads(skill_list_reply["result"]["content"][0]["text"])
+    assert "secrets" in [entry["name"] for entry in skill_entries], skill_entries
+    tools = rpc(7, "tools/list")["result"]
     assert tools["resultType"] == "complete" and tools["ttlMs"] == 300000 and tools["cacheScope"] == "public", tools
     assert "fleet_status" in [tool["name"] for tool in tools["tools"]], tools
-    resources = rpc(7, "resources/list")["result"]
+    resources = rpc(8, "resources/list")["result"]
     assert resources["resultType"] == "complete" and resources["ttlMs"] == 300000 and resources["cacheScope"] == "public", resources
     uri = "skill://senorvps/senorvps-environment/SKILL.md"
-    read = rpc(8, "resources/read", {"uri": uri})["result"]
+    read = rpc(9, "resources/read", {"uri": uri})["result"]
     assert read["resultType"] == "complete" and read["ttlMs"] == 300000 and read["cacheScope"] == "public", read
     text = read["contents"][0]["text"]
     assert "name: senorvps-environment" in text, text[:80]
-    next_id = 9
+    next_id = 10
     for method, params in (("skills/get", {"uri": "skill://senorvps/../../etc/passwd"}), ("skills/get", {"uri": "skill://senorvps/missing/SKILL.md"}), ("resources/read", {"uri": "skill://senorvps/../../etc/passwd"}), ("resources/read", {"uri": "skill://senorvps/missing/SKILL.md"}), ("skills/get", {}), ("resources/read", {})):
         bad = rpc(next_id, method, params)
         assert bad["error"]["code"] == -32602, (method, params, bad)

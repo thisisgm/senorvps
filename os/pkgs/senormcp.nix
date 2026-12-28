@@ -61,6 +61,7 @@ stdenvNoCC.mkDerivation {
         SENORVPS_WATCH_SEC="0",
     )
     expected = [
+        "secrets",
         "senorvps-browser-and-screens",
         "senorvps-environment",
         "senorvps-services-and-databases",
@@ -70,7 +71,8 @@ stdenvNoCC.mkDerivation {
     senormcp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(senormcp)
     assert senormcp.yaml is not None, "PyYAML must be available to the server"
-    assert len(senormcp.SERVER_INSTRUCTIONS) < 1300, len(senormcp.SERVER_INSTRUCTIONS)
+    assert len(senormcp.SERVER_INSTRUCTIONS) <= 1450, len(senormcp.SERVER_INSTRUCTIONS)
+    assert "secretspec" in senormcp.TOOL_NAMES, senormcp.TOOL_NAMES
     for allowed_addr in (
         "127.0.0.1",
         "::1",
@@ -280,6 +282,7 @@ stdenvNoCC.mkDerivation {
         "sccache",
         "btop",
         "fleet_status",
+        "secretspec",
         "senorvps-environment",
     )
     for label, payload in (

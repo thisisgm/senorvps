@@ -226,7 +226,7 @@ let
       [ -x "$py/bin/python3" ] || uv venv --quiet --seed -p 3.13 "$py"
       # Python packages of apt that are not on PyPI
       for d in "$py"/lib/python3.*/site-packages; do echo "$HOME/.local/state/root/usr/lib/python3/dist-packages" > "$d/apt.pth"; done
-      for x in python python3; do w "$HOME/.local/bin" "$x" "exec $py/bin/$x \"\$@\""; done
+      for x in python python3; do ln -sfn "/run/current-system/sw/bin/$x" "$HOME/.local/bin/$x"; done
       for x in pip pip3; do ln -sfn "$py/bin/$x" "$HOME/.local/bin/$x"; done
       # Older versions enabled the socket through a link to one fixed Podman version
       l=$HOME/.config/systemd/user
@@ -561,6 +561,7 @@ in
         vps.coreutils
         vps.agent-browser
         vps.senormcp
+        vps.secretspec
         (rustShim "cargo")
         (rustShim "rustc")
         (rustShim "rustup")

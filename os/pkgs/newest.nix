@@ -15,7 +15,10 @@
 }:
 let
   archFile = if stdenvNoCC.hostPlatform.isAarch64 then file.aarch64 else file;
-  archive = lib.hasSuffix ".zip" archFile.url || lib.hasSuffix ".tar.gz" archFile.url;
+  archive =
+    lib.hasSuffix ".zip" archFile.url
+    || lib.hasSuffix ".tar.gz" archFile.url
+    || lib.hasSuffix ".tar.xz" archFile.url;
   install = {
     mold = "cp -r mold-*/. $out/";
     uv = "install -m755 */uv */uvx $out/bin/";

@@ -171,7 +171,17 @@ static int exec_wrapper(const char *name, int is_ld, char **argv) {
   return 127;
 }
 
+static int version_query(const char *a) {
+  return strcmp(a, "--version") == 0 || strcmp(a, "-dumpversion") == 0 ||
+         strcmp(a, "-dumpmachine") == 0 || strcmp(a, "-dumpfullversion") == 0;
+}
+
 static int fast_compiler(const char *name, int is_ld, const char *raw, int argc, char **argv) {
+  if (argc == 2 && version_query(argv[1])) {
+    argv[0] = (char *)raw;
+    execv(raw, argv);
+    return 127;
+  }
   int link = !compile_only(argc, argv);
   size_t extra = 5 + (link ? 3 : 0);
   char **out = malloc(((size_t)argc + extra + 1) * sizeof *out);

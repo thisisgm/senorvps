@@ -97,7 +97,7 @@ let
       defines,
       links ? [ ],
     }:
-    pkgs.stdenv.mkDerivation {
+    pkgs.pkgsStatic.stdenv.mkDerivation {
       pname = "exec-shim-${name}";
       version = "1";
       dontUnpack = true;
@@ -106,7 +106,7 @@ let
       installPhase = ''
         runHook preInstall
         mkdir -p $out/bin
-        $CC -O2 -Wall -Wextra -Werror \
+        $CC -O2 -static -Wall -Wextra -Werror \
           ${lib.concatStringsSep " " (map lib.escapeShellArg defines)} \
           ${./exec-shim.c} -o $out/bin/${name}
         chmod 755 $out/bin/${name}
@@ -173,7 +173,7 @@ let
         (macro "EXPECTED_LDFLAGS" "--dynamic-linker=${dynamicLinker}")
       ];
     in
-    pkgs.stdenv.mkDerivation {
+    pkgs.pkgsStatic.stdenv.mkDerivation {
       pname = "cc-front";
       version = gccPkg.version;
       dontUnpack = true;
@@ -182,7 +182,7 @@ let
       installPhase = ''
         runHook preInstall
         mkdir -p $out/bin
-        $CC -O2 -Wall -Wextra -Werror \
+        $CC -O2 -static -Wall -Wextra -Werror \
           ${lib.concatStringsSep " " (map lib.escapeShellArg defines)} \
           ${./cc-front.c} -o $out/bin/cc-front
         chmod 755 $out/bin/cc-front
@@ -214,6 +214,7 @@ let
         run_clean "$out/bin/gcc" -shared -fPIC "$tmp/libanswer.c" -o "$tmp/libanswer.so"
         ${rawBinutils}/bin/readelf -l "$tmp/hello" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"
         ${rawBinutils}/bin/readelf -l "$tmp/hello++" | ${pkgs.gnugrep}/bin/grep -Fq "${dynamicLinker}"
+        ${rawBinutils}/bin/readelf -d "$out/bin/cc-front" | ${pkgs.gnugrep}/bin/grep -Fq "no dynamic section"
         for f in "$tmp/hello" "$tmp/hello++" "$tmp/libanswer.so"; do
           if ${rawBinutils}/bin/readelf -d "$f" | ${pkgs.gnugrep}/bin/grep -E 'R(UN)?PATH' | ${pkgs.gnugrep}/bin/grep -Fq /nix/store; then
             echo "cc-front: unexpected Nix store RPATH in $f" >&2

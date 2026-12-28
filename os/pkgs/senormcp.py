@@ -55,9 +55,12 @@ SERVER_INSTRUCTIONS = (
     "screenshot <path>, snapshot, close), Playwright (channel: "
     "\"chrome\"), desktop MCP (screen_info "
     "first for logins). Persistent background jobs: systemd-run --user "
-    "-d --unit=<name> --expand-environment=no <cmd>. Load skills only "
+    "-d --unit=<name> --expand-environment=no <cmd>. Project secrets: "
+    "declare/check/run with secretspec (secretspec.toml); request missing "
+    "values via T3 request_secret, never print or paste secrets; "
+    "skill_read(\"secrets\") for full flow. Load skills only "
     "when relevant: senorvps-environment, senorvps-browser-and-screens, "
-    "senorvps-services-and-databases. server_info only for live RAM, "
+    "senorvps-services-and-databases, secrets. server_info only for live RAM, "
     "disk, CPU count, release version. fleet_status for multi-node "
     "load/drain-aware delegation alongside t3-code. "
     "MCP boundaries: use t3-code MCP for threads, delegation, PRs/CI, projects, "
@@ -146,6 +149,7 @@ TOOL_NAMES = (
     "podman",
     "docker-compose",
     "google-chrome",
+    "secretspec",
 )
 
 TOOLS = [
@@ -176,7 +180,7 @@ TOOLS = [
     },
     {
         "name": "skill_list",
-        "description": "List installed SenorVPS skills (senorvps-environment, senorvps-browser-and-screens, senorvps-services-and-databases). Usually unnecessary when you already know the skill name for skill_read.",
+        "description": "List installed SenorVPS skills (senorvps-environment, senorvps-browser-and-screens, senorvps-services-and-databases, secrets). Usually unnecessary when you already know the skill name for skill_read.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -185,7 +189,7 @@ TOOLS = [
     },
     {
         "name": "skill_read",
-        "description": "Read SKILL.md for a SenorVPS skill: senorvps-environment, senorvps-browser-and-screens, or senorvps-services-and-databases.",
+        "description": "Read SKILL.md for a SenorVPS skill: senorvps-environment, senorvps-browser-and-screens, senorvps-services-and-databases, or secrets.",
         "inputSchema": {
             "type": "object",
             "properties": {
