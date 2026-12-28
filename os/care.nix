@@ -240,15 +240,15 @@ let
     as(){ runuser -u agent -- env -i HOME=/home/agent USER=agent XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /run/current-system/sw/bin/bash -lc "$1"; }
 
     has_recent_entry() {
-      local item=$1
-      [ -n "$(runuser -u agent -- find "$item" -mtime -1 -print -quit 2>/dev/null || true)" ]
+      local item=$1 days=''${2:-1}
+      [ -n "$(runuser -u agent -- find "$item" -mtime -"$days" -print -quit 2>/dev/null || true)" ]
     }
 
     prune_entries() {
       local dir=$1 limit=$2 entry
       [ -d "$dir" ] || return 0
       while IFS= read -r -d "" entry; do
-        if [ -d "$entry" ] && has_recent_entry "$entry"; then
+        if [ -d "$entry" ] && has_recent_entry "$entry" "$limit"; then
           runuser -u agent -- find "$entry" -mindepth 1 -type f -mtime +"$limit" -exec rm -f -- {} + 2>/dev/null || true
           continue
         fi
@@ -364,6 +364,7 @@ let
           id=''${f##*/}
           id=''${id%.pb}
           runuser -u agent -- rm -f -- "$f" 2>/dev/null || true
+          [ -n "$id" ] || continue
           ann="$acp/annotations/$id"
           if [ -e "$ann" ] && ! has_recent_entry "$ann"; then
             runuser -u agent -- rm -rf -- "$ann" 2>/dev/null || true
@@ -407,7 +408,7 @@ let
         size=''${rest%% *}
         item=''${rest#* }
         case $size in ""|*[!0-9]*) size=0 ;; esac
-        if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
+        if [ -d "$item" ] && has_recent_entry "$item" 1; then continue; fi
         if reclaim "$item"; then
           reclaimed=$(( reclaimed + size ))
           provider_bytes=$(( provider_bytes - size ))
@@ -420,7 +421,7 @@ let
         size=''${rest%% *}
         item=''${rest#* }
         case $size in ""|*[!0-9]*) size=0 ;; esac
-        if [ -d "$item" ] && has_recent_entry "$item"; then continue; fi
+        if [ -d "$item" ] && has_recent_entry "$item" 1; then continue; fi
         if reclaim "$item"; then
           reclaimed=$(( reclaimed + size ))
           provider_bytes=$(( provider_bytes - size ))

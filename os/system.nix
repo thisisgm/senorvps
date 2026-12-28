@@ -50,11 +50,11 @@ let
         if [ "$diff" -lt 0 ]; then diff=$(( -diff )); fi
         if [ "$diff" -le 512 ]; then exit 0; fi
       fi
-      if [ -e /persist/swapfile ] && [ "$current_mb" -ge "$target" ]; then
-        rm -f /persist/swapfile
-      fi
       tmp=/persist/swapfile.new
       rm -f "$tmp"
+      if [ -e /persist/swapfile ] && [ "$target" -lt "$current_mb" ] && [ "$free_mb" -lt $(( target + 256 )) ]; then
+        rm -f /persist/swapfile
+      fi
       : > "$tmp"
       chattr +C "$tmp" 2>/dev/null || true
       dd if=/dev/zero of="$tmp" bs=1M count="$target" status=none

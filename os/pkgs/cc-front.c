@@ -50,6 +50,9 @@ static int env_allowed(const char *entry) {
   static const char target_ldflags[] = "NIX_LDFLAGS_x86_64_unknown_linux_gnu=";
   if (strncmp(entry, target_ldflags, sizeof target_ldflags - 1) == 0)
     return strcmp(entry + sizeof target_ldflags - 1, EXPECTED_LDFLAGS) == 0;
+  static const char aarch64_ldflags[] = "NIX_LDFLAGS_aarch64_unknown_linux_gnu=";
+  if (strncmp(entry, aarch64_ldflags, sizeof aarch64_ldflags - 1) == 0)
+    return strcmp(entry + sizeof aarch64_ldflags - 1, EXPECTED_LDFLAGS) == 0;
   return 0;
 }
 
@@ -96,10 +99,11 @@ static int header_lang(const char *lang) {
 
 static int value_option(const char *a) {
   static const char *const names[] = {
-    "-Xlinker",    "-Xassembler", "-Xpreprocessor", "-o",       "-MF",
-    "-MT",         "-MQ",         "-I",             "-isystem", "-iquote",
-    "-idirafter",  "-include",    "-imacros",       "-D",       "-U",
-    "-L",          "-u",          "-T",
+    "-Xlinker",    "-Xassembler", "-Xpreprocessor", "-o",          "-MF",
+    "-MT",         "-MQ",         "-I",             "-isystem",    "-iquote",
+    "-idirafter",  "-include",    "-imacros",       "-D",          "-U",
+    "-L",          "-u",          "-T",             "-dumpbase",   "-dumpbase-ext",
+    "-dumpdir",
   };
   for (unsigned k = 0; k < sizeof names / sizeof *names; k++)
     if (strcmp(a, names[k]) == 0) return 1;
@@ -109,6 +113,7 @@ static int value_option(const char *a) {
 static int compile_only(int argc, char **argv) {
   static const char *const flags[] = {
     "-c", "-S", "-E", "-M", "-MM", "--version", "-dumpmachine", "-dumpversion",
+    "-dumpfullversion", "-dumpspecs",
   };
   int input = 0;
   for (int i = 1; i < argc; i++) {
@@ -130,7 +135,6 @@ static int compile_only(int argc, char **argv) {
       if (strcmp(a, flags[k]) == 0) return 1;
     if (strcmp(a, "-v") == 0 && argc == 2) return 1;
     if (strncmp(a, "-print-", 7) == 0 || strncmp(a, "--print-", 8) == 0) return 1;
-    if (strncmp(a, "-dump", 5) == 0) return 1;
     if (strncmp(a, "-l", 2) == 0) {
       input = 1;
       if (a[2] == '\0' && i + 1 < argc) i++;
@@ -218,6 +222,7 @@ static int fast_ld(const char *name, int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+  if (argc < 1 || !argv[0]) return 127;
   const char *name = base_name(argv[0]);
   int is_ld = strcmp(name, "ld") == 0 || strcmp(name, "ld.bfd") == 0;
   int is_gxx = strcmp(name, "g++") == 0 || strcmp(name, "c++") == 0;
