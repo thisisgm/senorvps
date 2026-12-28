@@ -293,19 +293,16 @@ let
       marker=$HOME/.t3/userdata/.senorvps-defaults-v1
       mkdir -p "$HOME/.t3/userdata"
       if [ ! -e "$marker" ]; then
-        [ -s "$f" ] || echo '{}' > "$f"
-        if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+        if [ -s "$f" ] && ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
           echo "agent-t3: warning: $f is not a JSON object; leaving it unchanged" >&2
         else
           tmp=$(mktemp -p "$HOME/.t3/userdata")
-          src=$f
           if [ -e "$f" ]; then
             chmod --reference="$f" "$tmp" 2>/dev/null || chmod 600 "$tmp"
           else
             chmod 600 "$tmp"
-            src=-n
           fi
-          if jq '
+          filter='
             (({ autoUpdateProviders: true, deleteOldToolCalls: true } + (if type == "object" then . else {} end))
             | .storageCleanup = (
                 {
@@ -319,7 +316,14 @@ let
                 }
                 + (if (.storageCleanup | type) == "object" then .storageCleanup else {} end)
               ))
-          ' "$src" > "$tmp"; then
+          '
+          ok=1
+          if [ -s "$f" ]; then
+            if ! jq "$filter" "$f" > "$tmp"; then ok=0; fi
+          else
+            if ! jq -n "$filter" > "$tmp"; then ok=0; fi
+          fi
+          if [ "$ok" = 1 ]; then
             if mv -f -- "$tmp" "$f"; then touch -- "$marker"; else rm -f -- "$tmp"; echo "agent-t3: warning: could not replace $f" >&2; fi
           else
             rm -f -- "$tmp"

@@ -54,7 +54,7 @@ install_nix() { # <ubuntu name> <attributes> <files to expect>
 
 # Creates missing directory components, recording only brand-new real directories.
 make_dirs() { # <file list or empty> <relative directory>
-  local list=$1 path=$2 part cur='' target
+  local list=$1 path=$2 part cur='' target canon
   local -a parts
   IFS=/ read -r -a parts <<< "$path"
   for part in "${parts[@]}"; do
@@ -62,7 +62,8 @@ make_dirs() { # <file list or empty> <relative directory>
     cur=${cur:+$cur/}$part
     if [ -L "/$cur" ]; then
       target=$(readlink "/$cur")
-      if [[ "$target" == /run/current-system/* || "$target" == /nix/store/* ]] && [ -d "$target" ]; then
+      canon=$(readlink -f "/$cur" 2>/dev/null || true)
+      if { [[ "$target" == /run/current-system/* || "$target" == /nix/store/* || "$target" == "$STATE"/roots/* ]] || { [[ "$target" == /* ]] && [[ "$canon" == /nix/store/* ]]; }; } && [ -d "$canon" ]; then
         rm -f -- "/$cur" || return 1
         mkdir -p "/$cur" || return 1
         cp -rs --no-preserve=mode "$target/." "/$cur/" || return 1

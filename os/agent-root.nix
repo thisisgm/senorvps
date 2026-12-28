@@ -96,7 +96,12 @@ let
       ln -sfn bin sbin
       ln -sfn . lib/x86_64-linux-gnu
       ln -sfn /home/agent/.local/bin local/bin
-      ln -sfn ${pkgs.tzdata}/share/zoneinfo share/zoneinfo
+      if [ -d share/zoneinfo ] && [ ! -L share/zoneinfo ]; then
+        find share/zoneinfo -type l -lname '/nix/store/*-tzdata-*' -delete
+        cp -rs --no-preserve=mode --update=none ${pkgs.tzdata}/share/zoneinfo/. share/zoneinfo/
+      else
+        ln -sfn ${pkgs.tzdata}/share/zoneinfo share/zoneinfo
+      fi
       # Keep the system's entries in a managed block first; lines the agent added outside it survive every update.
       # Writing in place keeps the inode that running user@1000 sessions have mapped.
       hosts=$r/etc/hosts

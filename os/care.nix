@@ -127,7 +127,7 @@ let
       effective_urgent=$pending_urgent
       last=$(stat -c %Y last-reboot 2>/dev/null || echo 0)
       if [ "$effective_urgent" != true ] && [ $(( $(date +%s) - last )) -lt 604800 ]; then say "version $v needs restart: waiting for weekly restart"; exit 0; fi
-      if ! vps-t3-idle; then
+      if ! vps-t3-idle || ! flock -n /run/vps-t3-update.lock true; then
         now_ts=$(date +%s)
         [ -n "$pending" ] || pending=$now_ts
         echo "$pending $pending_urgent" > reboot-pending
@@ -263,22 +263,18 @@ let
       elif pg_dumpall > "$c/postgres.sql.tmp"; then mv "$c/postgres.sql.tmp" "$c/postgres.sql"
       else rm -f "$c/postgres.sql.tmp"; echo "copy-databases: failed PostgreSQL dump" >&2; fi
     fi
-    admin=""; mariadb_up=0; mariadb_root=0
-    if command -v mariadb-admin >/dev/null 2>&1; then admin=mariadb-admin
-    elif command -v mysqladmin >/dev/null 2>&1; then admin=mysqladmin; fi
-    if [ -n "$admin" ]; then
-      if "$admin" -u root ping >/dev/null 2>&1; then mariadb_up=1; mariadb_root=1
-      elif "$admin" ping >/dev/null 2>&1; then mariadb_up=1; fi
-    fi
+    mariadb_up=0
+    if mariadb-admin ping >/dev/null 2>&1 || mysqladmin ping >/dev/null 2>&1; then mariadb_up=1; fi
     if [ "$mariadb_up" = 1 ]; then
-      if ! command -v mariadb-dump >/dev/null 2>&1; then echo "copy-databases: MariaDB is running but mariadb-dump is missing" >&2
+      dump=""
+      if command -v mariadb-dump >/dev/null 2>&1; then dump=mariadb-dump
+      elif command -v mysqldump >/dev/null 2>&1; then dump=mysqldump; fi
+      if [ -z "$dump" ]; then echo "copy-databases: MariaDB is running but mariadb-dump is missing" >&2
       elif ! have_space "$(data_need /home/agent/.local/state/mariadb)"; then echo "copy-databases: skipping MariaDB dump: low disk space" >&2
+      elif ! "$dump" -u root --all-databases --single-transaction > "$c/mariadb.sql.tmp" 2>/dev/null && ! "$dump" --all-databases --single-transaction > "$c/mariadb.sql.tmp" 2>/dev/null; then
+        rm -f "$c/mariadb.sql.tmp"; echo "copy-databases: failed MariaDB dump" >&2
       else
-        dump_ok=1
-        if [ "$mariadb_root" = 1 ]; then mariadb-dump -u root --all-databases --single-transaction > "$c/mariadb.sql.tmp" || dump_ok=0
-        else mariadb-dump --all-databases --single-transaction > "$c/mariadb.sql.tmp" || dump_ok=0; fi
-        if [ "$dump_ok" = 1 ]; then mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"
-        else rm -f "$c/mariadb.sql.tmp"; echo "copy-databases: failed MariaDB dump" >&2; fi
+        mv "$c/mariadb.sql.tmp" "$c/mariadb.sql"
       fi
     fi
     if command -v redis-cli >/dev/null 2>&1 && [ "$(redis-cli ping 2>/dev/null || true)" = PONG ]; then
