@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version
-        required: true
+        description: Release version (leave blank to select the next version)
+        required: false
         type: string
       urgent:
         description: Mark release urgent
@@ -41,30 +41,177 @@ permissions:
 
 concurrency: { group: release-channel, cancel-in-progress: false }
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  STATE_DIR: ${{ github.workspace }}/release-staging
+  SRC_DIR: ${{ github.workspace }}/release-staging/src
+  CHANNEL_URL: ${{ vars.CHANNEL_URL }}
+  R2_BUCKET: ${{ vars.R2_BUCKET }}
+  R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+  BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel }}
+  URGENT: ${{ inputs.urgent }}
+  KERNEL: ${{ inputs.kernel }}
+  TUNED_GCC: ${{ inputs.tuned_gcc }}
+
 jobs:
-  release:
+  resolve:
     runs-on: ubuntu-latest
     environment: release
-    env:
-      STATE_DIR: ${{ github.workspace }}/release-staging
-      SRC_DIR: ${{ github.workspace }}/release-staging/src
-      CHANNEL_URL: ${{ vars.CHANNEL_URL }}
+    outputs:
+      version: ${{ steps.channel.outputs.version }}
+      sync_mode: ${{ steps.config.outputs.sync_mode }}
     steps:
-      - name: Check required secrets
+      - name: Validate release configuration
+        id: config
         env:
           RELEASE_MINISIGN_KEY: ${{ secrets.RELEASE_MINISIGN_KEY }}
           CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           [ -n "$RELEASE_MINISIGN_KEY" ] || { echo "Missing required secret: RELEASE_MINISIGN_KEY" >&2; exit 1; }
           [ -n "$CACHE_SECRET_KEY" ] || { echo "Missing required secret: CACHE_SECRET_KEY" >&2; exit 1; }
-      - name: Check release channel sync
-        if: ${{ !inputs.dry_run }}
+          for flag in "$URGENT" "$TUNED_GCC" "$BOOTSTRAP_CHANNEL" "$DRY_RUN"; do
+            [[ "$flag" == true || "$flag" == false ]] || { echo "Invalid boolean release input" >&2; exit 1; }
+          done
+          [[ "$KERNEL" == latest || "$KERNEL" == 6_18 ]] || { echo "Invalid kernel input" >&2; exit 1; }
+          if [ "$DRY_RUN" = true ]; then
+            mode=dry-run
+          elif [ -z "$CHANNEL_URL" ]; then
+            echo "Missing required variable: CHANNEL_URL" >&2
+            exit 1
+          elif [ -n "$R2_BUCKET" ]; then
+            [ -n "$R2_ENDPOINT" ] || { echo "Missing required variable: R2_ENDPOINT" >&2; exit 1; }
+            [ -n "$R2_ACCESS_KEY_ID" ] || { echo "Missing required secret: R2_ACCESS_KEY_ID" >&2; exit 1; }
+            [ -n "$R2_SECRET_ACCESS_KEY" ] || { echo "Missing required secret: R2_SECRET_ACCESS_KEY" >&2; exit 1; }
+            mode=r2
+          else
+            [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
+            mode=legacy
+          fi
+          printf 'sync_mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+      - name: Resolve version and check channel
+        id: channel
         env:
-          CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
-        run: |
-          [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required repository variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
-          [ -n "$CHANNEL_URL" ] || { echo "Missing required repository variable: CHANNEL_URL" >&2; exit 1; }
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+          RELEASE_VERSION: ${{ inputs.version }}
+          RESOLVE_VERSION: 'true'
+        run: &check_channel |
+          valid_version() {
+            [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -gt 0 ] 2>/dev/null
+          }
+
+          version=$RELEASE_VERSION
+          if [ -n "$version" ] && ! valid_version "$version"; then
+            echo "Invalid release version" >&2
+            exit 1
+          fi
+
+          latest=0
+          legacy=0
+          if [ -n "$CHANNEL_URL" ]; then
+            channel="$STATE_DIR/pub/channel"
+            mkdir -p "$channel/releases"
+            trap 'rm -f -- "$channel/.fetch"' EXIT
+            fetch_channel_file() {
+              local path=$1 status
+              if ! status=$(curl -sSL --max-time 30 -H 'Cache-Control: no-cache' -o "$channel/.fetch" -w '%{http_code}' -- "${CHANNEL_URL%/}/$path"); then
+                echo "Could not fetch channel $path" >&2
+                exit 1
+              fi
+              case $status in
+                200) mv -f -- "$channel/.fetch" "$channel/$path" || exit 1 ;;
+                404) return 1 ;;
+                *) echo "Could not fetch channel $path (HTTP $status)" >&2; exit 1 ;;
+              esac
+            }
+
+            if fetch_channel_file latest; then
+              latest=$(cat "$channel/latest")
+              valid_version "$latest" || { echo "Invalid version in channel latest" >&2; exit 1; }
+            fi
+            if fetch_channel_file release.json; then
+              legacy=$(jq -er '.version' "$channel/release.json")
+              valid_version "$legacy" || { echo "Invalid version in channel release.json" >&2; exit 1; }
+            fi
+            if [ "$latest" -eq 0 ] && [ "$legacy" -eq 0 ] && [ "$BOOTSTRAP_CHANNEL" != true ]; then
+              echo "Channel pointers are missing. Enable bootstrap_channel for the first publish." >&2
+              exit 1
+            fi
+          fi
+
+          if [ -z "$version" ]; then
+            if [ "$latest" -gt 0 ]; then
+              version=$((latest + 1))
+              valid_version "$version" || { echo "Channel version cannot be incremented" >&2; exit 1; }
+            elif [ "$legacy" -eq 0 ] && [ "$BOOTSTRAP_CHANNEL" = true ]; then
+              version=1
+            else
+              echo "Automatic version requires CHANNEL_URL/latest. Supply an explicit version or bootstrap a new channel." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$version" -lt "$latest" ] || [ "$version" -lt "$legacy" ] ||
+             { [ "${RESOLVE_VERSION:-false}" = true ] && { [ "$version" -eq "$latest" ] || [ "$version" -eq "$legacy" ]; }; }; then
+            echo "Release $version does not advance channel pointers (latest=$latest, release.json=$legacy)" >&2
+            exit 1
+          fi
+
+          if [ -n "$CHANNEL_URL" ]; then
+            # Retain the immutable pair for publish.sh to compare against the signed artifact.
+            fetch_channel_file "releases/$version.json" || true
+            fetch_channel_file "releases/$version.json.minisig" || true
+            if [ "${RESOLVE_VERSION:-false}" = true ] &&
+               { [ -e "$channel/releases/$version.json" ] || [ -e "$channel/releases/$version.json.minisig" ]; }; then
+              echo "Refusing to overwrite published release: $version" >&2
+              exit 1
+            fi
+            next_version=$((version + 1))
+            if [ "$next_version" -gt "$version" ] && fetch_channel_file "releases/$next_version.json"; then
+              echo "Channel already contains release $next_version" >&2
+              exit 1
+            fi
+            if fetch_channel_file releases/index.json; then
+              if ! indexed_version=$(jq -er '
+                (if type == "object" and (has("versions") or has("latest")) then
+                   (if has("versions") then (.versions | arrays // error("invalid versions")) else [] end)
+                   + (if has("latest") then [.latest] else [] end)
+                 else arrays // error("invalid release index") end)
+                | map(tostring | if test("\\A[1-9][0-9]*\\z") then . else error("invalid indexed version") end)
+                | max_by([length, .]) // "0"
+              ' "$channel/releases/index.json"); then
+                echo "Could not read channel release index" >&2
+                exit 1
+              fi
+              if ! [ "$indexed_version" -le "$version" ] 2>/dev/null ||
+                 { [ "${RESOLVE_VERSION:-false}" = true ] && [ "$indexed_version" -eq "$version" ]; }; then
+                echo "Channel release index already reports version $indexed_version" >&2
+                exit 1
+              fi
+              rm -f -- "$channel/releases/index.json"
+            fi
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  build-x86_64:
+    runs-on: ubuntu-latest
+    needs: resolve
+    environment: release
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      SYSTEM: x86_64-linux
+    outputs:
+      src_path: ${{ steps.build.outputs.src_path }}
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Install ShellCheck and minisign
         run: |
           missing=()
@@ -92,119 +239,188 @@ jobs:
           printf '[Service]\nDelegate=yes\n' | sudo tee /etc/systemd/system/nix-daemon.service.d/cgroups.conf
           sudo systemctl daemon-reload
           sudo systemctl restart nix-daemon.service
-      - name: Check formatting
+      - &formatting
+        name: Check formatting
         run: nix fmt -- --ci
-      - name: Stage workspace
-        run: |
-          mkdir -p "$SRC_DIR" "$STATE_DIR/run" "$STATE_DIR/rel" "$STATE_DIR/pub/channel"
-          git archive HEAD | tar -x -C "$SRC_DIR"
-      - name: Write release secrets
+      - &build
+        name: Build and verify signed release
+        id: build
         env:
+          DELTA_CACHE: '1'
           RELEASE_MINISIGN_KEY: ${{ secrets.RELEASE_MINISIGN_KEY }}
           CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
         run: |
-          umask 077
-          printf '%s' "$RELEASE_MINISIGN_KEY" > "$STATE_DIR/run/minisign.key"
-          printf '%s' "$CACHE_SECRET_KEY" > "$STATE_DIR/run/cache.sec"
-          chmod 600 "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/cache.sec"
-          minisign -R -s "$STATE_DIR/run/minisign.key" -p "$STATE_DIR/run/minisign.pub" >/dev/null
-      - name: Publish signed release
-        env:
-          STATE_DIR: ${{ github.workspace }}/release-staging
-          SRC_DIR: ${{ github.workspace }}/release-staging/src
-          RELEASE_VERSION: ${{ inputs.version }}
-          URGENT: ${{ inputs.urgent }}
-          KERNEL: ${{ inputs.kernel }}
-          TUNED_GCC: ${{ inputs.tuned_gcc }}
-        run: bash host/release.sh "$RELEASE_VERSION" "" "$URGENT" "$KERNEL" "$TUNED_GCC"
-      - name: Delete signing keys
+          mkdir -p "$SRC_DIR" "$STATE_DIR/run"
+          git archive HEAD | tar -x -C "$SRC_DIR"
+          (
+            umask 077
+            printf '%s' "$RELEASE_MINISIGN_KEY" > "$STATE_DIR/run/minisign.key"
+            printf '%s' "$CACHE_SECRET_KEY" > "$STATE_DIR/run/cache.sec"
+            minisign -R -s "$STATE_DIR/run/minisign.key" -p "$STATE_DIR/run/minisign.pub" >/dev/null
+          )
+          unset RELEASE_MINISIGN_KEY CACHE_SECRET_KEY
+          bash host/release.sh "$RELEASE_VERSION" "" "$URGENT" "$KERNEL" "$TUNED_GCC"
+          manifest="$STATE_DIR/rel/$RELEASE_VERSION.json"
+          minisign -Vqm "$manifest" -P "$(cat "$STATE_DIR/pub/release.pub")" -x "$manifest.minisig"
+          src_path=$(jq -er '.source | select(test("\\A/nix/store/[0-9a-df-np-sv-z]{32}-source\\z"))' "$manifest")
+          printf 'src_path=%s\n' "$src_path" >> "$GITHUB_OUTPUT"
+      - &cleanup_keys
+        name: Delete signing keys
+        if: always()
         run: rm -f -- "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/cache.sec"
-      - name: Verify release signature
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: minisign -Vqm "$STATE_DIR/rel/$RELEASE_VERSION.json" -P "$(cat "$STATE_DIR/pub/release.pub")" -x "$STATE_DIR/rel/$RELEASE_VERSION.json.minisig"
-      - name: Publish verified manifest to channel
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel }}
-        run: |
-          if ! [[ "$RELEASE_VERSION" =~ ^[1-9][0-9]*$ ]] || ! [ "$RELEASE_VERSION" -gt 0 ] 2>/dev/null; then
-            echo "Invalid release version" >&2
-            exit 1
-          fi
-          if [ -n "$CHANNEL_URL" ]; then
-            channel="$STATE_DIR/pub/channel"
-            mkdir -p "$channel/releases"
-            trap 'rm -f -- "$channel/.fetch"' EXIT
-            fetch_channel_file() {
-              local path=$1 status
-              if ! status=$(curl -sSL --max-time 30 -o "$channel/.fetch" -w '%{http_code}' -- "${CHANNEL_URL%/}/$path"); then
-                echo "Could not fetch channel $path" >&2
-                exit 1
-              fi
-              case $status in
-                200) mv -f -- "$channel/.fetch" "$channel/$path" || exit 1 ;;
-                404) return 1 ;;
-                *) echo "Could not fetch channel $path (HTTP $status)" >&2; exit 1 ;;
-              esac
-            }
-            found_pointer=false
-            fetch_channel_file latest && found_pointer=true
-            fetch_channel_file release.json && found_pointer=true
-            if [ "$found_pointer" = false ] && [ "$BOOTSTRAP_CHANNEL" != true ]; then
-              echo "Channel pointers are missing. Enable bootstrap_channel for the first publish." >&2
-              exit 1
-            fi
-            # Load the immutable pair so the publisher can enforce byte-for-byte consistency.
-            fetch_channel_file "releases/$RELEASE_VERSION.json" || true
-            fetch_channel_file "releases/$RELEASE_VERSION.json.minisig" || true
-            next_version=$((RELEASE_VERSION + 1))
-            if [ "$next_version" -gt "$RELEASE_VERSION" ]; then
-              fetch_channel_file "releases/$next_version.json" || true
-            fi
-            # An optional index can report releases beyond the next version.
-            if fetch_channel_file releases/index.json; then
-              if ! indexed_version=$(jq -er '
-                (if type == "object" and (has("versions") or has("latest")) then
-                   (if has("versions") then (.versions | arrays // error("invalid versions")) else [] end)
-                   + (if has("latest") then [.latest] else [] end)
-                 else arrays // error("invalid release index") end)
-                | map(tostring | if test("\\A[1-9][0-9]*\\z") then . else error("invalid indexed version") end)
-                | max_by([length, .]) // "0"
-              ' "$channel/releases/index.json"); then
-                echo "Could not read channel release index" >&2
-                exit 1
-              fi
-              if ! [ "$indexed_version" -le "$RELEASE_VERSION" ] 2>/dev/null; then
-                echo "Channel release index reports a version above $RELEASE_VERSION" >&2
-                exit 1
-              fi
-              rm -f -- "$channel/releases/index.json"
-            fi
-          fi
-          sh host/publish.sh "$RELEASE_VERSION"
-      - name: Upload release artifacts
+      - name: Stage release public key for upload
+        run: cp -- "$STATE_DIR/pub/release.pub" "$STATE_DIR/rel/release.pub"
+      - name: Upload signed manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-${{ inputs.version }}
+          name: release-${{ needs.resolve.outputs.version }}
           path: |
-            release-staging/rel/${{ inputs.version }}.json
-            release-staging/rel/${{ inputs.version }}.json.minisig
-      # CHANNEL_SYNC_CMD receives the cache in STATE_DIR/pub/channel and the verified manifests at
-      # STATE_DIR/rel/$RELEASE_VERSION.json{,.minisig}, STATE_DIR/pub/channel/releases/$RELEASE_VERSION.json{,.minisig},
-      # STATE_DIR/pub/channel/latest and legacy STATE_DIR/pub/channel/release.json{,.minisig}.
-      # Sync NARs/narinfos and releases/$RELEASE_VERSION.* first, and latest last; never pass --delete to a single-release staging dir.
-      - name: Sync release channel
-        if: ${{ !inputs.dry_run }}
+            release-staging/rel/${{ needs.resolve.outputs.version }}.json
+            release-staging/rel/${{ needs.resolve.outputs.version }}.json.minisig
+            release-staging/rel/release.pub
+          if-no-files-found: error
+          overwrite: true
+      - &upload_cache
+        name: Sync immutable R2 cache objects
+        if: ${{ needs.resolve.outputs.sync_mode == 'r2' }}
+        env: &r2_credentials
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          channel="$STATE_DIR/pub/channel"
+          remote="s3://$R2_BUCKET"
+          immutable='public, max-age=31536000, immutable'
+          aws s3 sync "$channel/nar/" "$remote/nar/" --endpoint-url "$R2_ENDPOINT" \
+            --no-overwrite --only-show-errors --cache-control "$immutable"
+          aws s3 sync "$channel/" "$remote/" --endpoint-url "$R2_ENDPOINT" \
+            --exclude '*' --include '*.narinfo' --no-overwrite --only-show-errors --cache-control "$immutable"
+          if [ "$SYSTEM" = x86_64-linux ]; then
+            aws s3 cp "$channel/nix-cache-info" "$remote/nix-cache-info" --endpoint-url "$R2_ENDPOINT" \
+              --only-show-errors --cache-control 'public, max-age=300'
+          fi
+      - &pack_cache
+        name: Stage cache for legacy sync
+        if: ${{ needs.resolve.outputs.sync_mode == 'legacy' }}
+        run: tar -C "$STATE_DIR/pub/channel" -cf "$STATE_DIR/cache.tar" .
+      - &upload_legacy_cache
+        name: Upload cache for legacy sync
+        if: ${{ needs.resolve.outputs.sync_mode == 'legacy' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cache-${{ env.SYSTEM }}
+          path: release-staging/cache.tar
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  build-aarch64:
+    runs-on: ubuntu-24.04-arm
+    needs: resolve
+    environment: release
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      SYSTEM: aarch64-linux
+      SKIP_CHECKS: '1'
+    outputs:
+      src_path: ${{ steps.build.outputs.src_path }}
+    steps:
+      - *checkout
+      - &install_minisign
+        name: Install minisign
+        run: |
+          if ! command -v minisign >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y minisign
+          fi
+      - uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1
+        with:
+          extra-conf: experimental-features = nix-command flakes
+      - *formatting
+      - *build
+      - *cleanup_keys
+      - *upload_cache
+      - *pack_cache
+      - *upload_legacy_cache
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [resolve, build-x86_64, build-aarch64]
+    environment: release
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - name: Compare release source paths
+        env:
+          SOURCE_X86_64: ${{ needs.build-x86_64.outputs.src_path }}
+          SOURCE_AARCH64: ${{ needs.build-aarch64.outputs.src_path }}
+        run: |
+          if [ -z "$SOURCE_X86_64" ] || [ "$SOURCE_X86_64" != "$SOURCE_AARCH64" ]; then
+            echo "Architecture builds produced different or missing release source paths" >&2
+            exit 1
+          fi
+      - *checkout
+      - *install_minisign
+      - name: Download signed manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-${{ needs.resolve.outputs.version }}
+          path: release-staging/rel
+      - name: Verify signed manifest
+        env:
+          RELEASE_SOURCE: ${{ needs.build-x86_64.outputs.src_path }}
+        run: |
+          manifest="$STATE_DIR/rel/$RELEASE_VERSION.json"
+          install -D -m 0644 "$STATE_DIR/rel/release.pub" "$STATE_DIR/pub/release.pub"
+          minisign -Vqm "$manifest" -P "$(cat "$STATE_DIR/pub/release.pub")" -x "$manifest.minisig"
+          jq -e --arg version "$RELEASE_VERSION" --arg source "$RELEASE_SOURCE" \
+            '(.version | tostring) == $version and .source == $source' "$manifest" >/dev/null
+      - name: Download caches for legacy sync
+        if: ${{ needs.resolve.outputs.sync_mode == 'legacy' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: cache-*-linux
+          path: release-staging
+      - name: Unpack caches for legacy sync
+        if: ${{ needs.resolve.outputs.sync_mode == 'legacy' }}
+        run: |
+          mkdir -p "$SRC_DIR" "$STATE_DIR/pub/channel"
+          git archive HEAD | tar -x -C "$SRC_DIR"
+          for system in x86_64-linux aarch64-linux; do
+            tar -C "$STATE_DIR/pub/channel" -xf "$STATE_DIR/cache-$system/cache.tar"
+            rm -f -- "$STATE_DIR/cache-$system/cache.tar"
+          done
+      - name: Recheck channel before publishing
+        run: *check_channel
+      - name: Stage verified channel pointers
+        run: sh host/publish.sh "$RELEASE_VERSION"
+      - name: Publish R2 channel pointers
+        if: ${{ needs.resolve.outputs.sync_mode == 'r2' }}
+        env: *r2_credentials
+        run: |
+          channel="$STATE_DIR/pub/channel"
+          remote="s3://$R2_BUCKET"
+          immutable='public, max-age=31536000, immutable'
+          for path in "releases/$RELEASE_VERSION.json" "releases/$RELEASE_VERSION.json.minisig"; do
+            aws s3 cp "$channel/$path" "$remote/$path" --endpoint-url "$R2_ENDPOINT" \
+              --no-overwrite --only-show-errors --cache-control "$immutable"
+            if ! aws s3 cp "$remote/$path" - --endpoint-url "$R2_ENDPOINT" --only-show-errors | cmp -s "$channel/$path" -; then
+              echo "R2 immutable release object differs: $path" >&2
+              exit 1
+            fi
+          done
+          for path in release.json.minisig release.json latest; do
+            aws s3 cp "$channel/$path" "$remote/$path" --endpoint-url "$R2_ENDPOINT" \
+              --only-show-errors --cache-control 'no-cache, max-age=60'
+          done
+      # The legacy command receives both caches and the staged manifests in STATE_DIR.
+      # Sync cache objects and immutable manifests first, then mutable pointers with latest last.
+      - name: Sync legacy release channel
+        if: ${{ needs.resolve.outputs.sync_mode == 'legacy' }}
         env:
           CHANNEL_SYNC_CMD: ${{ vars.CHANNEL_SYNC_CMD }}
           CHANNEL_SYNC_SECRET: ${{ secrets.CHANNEL_SYNC_SECRET }}
-          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required repository variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
+          [ -n "$CHANNEL_SYNC_CMD" ] || { echo "Missing required variable: CHANNEL_SYNC_CMD" >&2; exit 1; }
           bash -eu -o pipefail -c "$CHANNEL_SYNC_CMD"
-      - name: Clean up secrets and staging
-        if: always()
-        run: |
-          rm -f -- "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/minisign.pub" "$STATE_DIR/run/cache.sec"
-          rm -rf -- "$STATE_DIR"
+      - *cleanup_keys
