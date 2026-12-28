@@ -42,6 +42,22 @@ in
           if [ -d "${scriptFiles}/$d" ]; then find "${scriptFiles}/$d" -name '*.sh' -exec shellcheck -S warning {} +; fi
         done
         shellcheck -s bash -S warning ${scriptFiles}/os/agent/*.sh
+        if [ -f "${scriptFiles}/host/install.sh" ]; then
+          rendered=install.rendered.sh
+          sed \
+            -e 's|@SYSTEM_SHA256@|0000000000000000000000000000000000000000000000000000000000000000|g' \
+            -e 's|@TOML_SHA256@|0000000000000000000000000000000000000000000000000000000000000000|g' \
+            -e 's|@RELEASE_KEY@|test-key|g' \
+            -e 's|@NEED_GB@|1|g' \
+            -e 's|@PUB_URL@|http://127.0.0.1:8099|g' \
+            -e 's|@ARCH@|x86_64|g' \
+            "${scriptFiles}/host/install.sh" > "$rendered"
+          if grep -n '@[A-Z0-9_]*@' "$rendered"; then
+            echo "install.sh still has an unfilled placeholder: stop" >&2
+            exit 1
+          fi
+          bash -n "$rendered"
+        fi
         touch $out
       '';
 }

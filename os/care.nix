@@ -117,7 +117,7 @@ let
     say "version $(cat /etc/vps/release) confirmed"
     if grep -q 'vps.trial=install' /proc/cmdline; then
       echo "Next steps:"
-      if [ ! -e /persist/vps/tailscale-joined ]; then
+      if [ ! -e /persist/vps/tailscale-joined ] || ! timeout 10 tailscale serve status 2>/dev/null | grep -Fq 3773; then
         echo "  - Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
       fi
       echo "  - Remove the old OS disk contents once confirmed: sudo vps-finish"
@@ -182,9 +182,7 @@ let
   join = sh "vps-join" ''
     ${say}
     usage() {
-      cat <<'U'
-Usage: sudo vps-join [--auth-key-file <path>] [--login-server <url>] [--hostname <name>] [--no-serve]
-U
+      echo "Usage: sudo vps-join [--auth-key-file <path>] [--login-server <url>] [--hostname <name>] [--no-serve]"
     }
     [ "$(id -u)" -eq 0 ] || { echo "vps-join must run as root (use sudo vps-join)" >&2; exit 1; }
     auth_key=
@@ -215,6 +213,13 @@ U
       [ -r "$auth_key" ] || { echo "auth key file not readable: $auth_key" >&2; exit 1; }
       [ -s "$auth_key" ] || { echo "auth key file is empty: $auth_key" >&2; exit 1; }
     fi
+    if [ -n "$login_server" ]; then
+      mkdir -p /persist/vps
+      printf '%s\n' "$login_server" > /persist/vps/tailscale-login-server
+      chmod 0644 /persist/vps/tailscale-login-server
+    elif [ -r /persist/vps/tailscale-login-server ] && [ -s /persist/vps/tailscale-login-server ]; then
+      login_server=$(cat /persist/vps/tailscale-login-server)
+    fi
     systemctl start tailscaled.service
     systemctl is-active -q tailscaled.service || { echo "tailscaled.service is not active: stop" >&2; exit 1; }
     up_args=(up --hostname="$hostname_name")
@@ -225,15 +230,20 @@ U
     touch /persist/vps/tailscale-joined
     say "joined Tailscale"
     if [ "$serve" = 1 ]; then
-      if ! timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:3773; then
+      served=0
+      if timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:3773; then
+        served=1
+      else
         echo "warning: Tailscale Serve over HTTPS is not enabled for this tailnet." >&2
         echo "Enable HTTPS in the Tailscale admin console (https://login.tailscale.com/admin/dns), then run: sudo tailscale serve --bg --https=443 http://127.0.0.1:3773" >&2
       fi
-      dns=$(timeout 10 tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
-      if [ -n "$dns" ]; then
-        echo "T3 Code is available at: https://$dns"
-      else
-        echo "warning: no Tailscale DNS name yet; enable MagicDNS in the Tailscale admin console (https://login.tailscale.com/admin/dns)" >&2
+      if [ "$served" = 1 ]; then
+        dns=$(timeout 10 tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)
+        if [ -n "$dns" ]; then
+          echo "T3 Code is available at: https://$dns"
+        else
+          echo "warning: no Tailscale DNS name yet; enable MagicDNS in the Tailscale admin console (https://login.tailscale.com/admin/dns)" >&2
+        fi
       fi
     fi
     vps-check-notices || true'';
@@ -410,7 +420,7 @@ U
     grep -qxF "$key" skipped 2>/dev/null && { rm -f reboot-pending; echo "version $v failed before, waiting for next"; exit 0; }
     free=$(df --output=avail -BM /nix | tail -1 | tr -dc 0-9); [ "$free" -ge 1500 ] || { say "update postponed: only $free MB free"; exit 1; }
     nix copy --option narinfo-cache-negative-ttl 0 --from "$C" "$flake" || { say "update refused: contents of version $v are not signed or not complete"; exit 1; }
-    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$flake#nixosConfigurations.server.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
+    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$flake#nixosConfigurations.${if pkgs.stdenv.hostPlatform.isAarch64 then "server-aarch64" else "server"}.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
     echo -n > broken-before; b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
     [ -s broken-before ] && say "before update to $v already broken:$(cat broken-before)"
     old=$(readlink -f /run/current-system); booted=$(readlink -f /run/booted-system)
@@ -726,7 +736,7 @@ U
   backup = sh "vps-backup" "systemctl start restic-backups-server; tail -n 1 /persist/vps/history";
 
   copyDatabases = sh "copy-databases" ''
-    umask 077; cd; c=/home/agent/.local/state/db-copy; rm -rf /home/agent/.local/state/db-copy; mkdir -p "$c"; n=0
+    umask 077; cd || exit; c=/home/agent/.local/state/db-copy; rm -rf /home/agent/.local/state/db-copy; mkdir -p "$c"; n=0
     export PATH="$HOME/.local/state/root/usr/bin:$PATH"
     data_need(){
       local dir=$1 size=0 need
@@ -834,7 +844,7 @@ U
 
   trial = sh "vps-trial" ''
     ${say}
-    kind=$(sed -n 's/.*vps.trial=\([a-z]*\).*/\1/p' /proc/cmdline); limit=$(sed -n 's/.*vps.deadline=\([0-9]*\).*/\1/p' /proc/cmdline); cd /persist/vps
+    kind=$(sed -n 's/.*vps.trial=\([a-z]*\).*/\1/p' /proc/cmdline); limit=$(sed -n 's/.*vps.deadline=\([0-9]*\).*/\1/p' /proc/cmdline); cd /persist/vps || exit
     if [ "$kind" = update ]; then
       if why=$(vps-health "$limit"); then vps-confirm; rm -f /persist/vps/update/trying; exit 0; fi
       say "new version is not healthy ($why): going back"; echo "VPS-GUARD: going back" > /dev/console
@@ -846,7 +856,7 @@ U
 
   trialFailed = sh "vps-trial-failed" ''
     ${say}
-    cd /persist/vps/update; key=$(cat trying); v=''${key%%:*}; echo "$key" >> skipped; rm -f /persist/vps/update/trying; say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
+    cd /persist/vps/update || exit; key=$(cat trying); v=''${key%%:*}; echo "$key" >> skipped; rm -f /persist/vps/update/trying; say "version $v did not start properly: back on $(cat /etc/vps/release)"'';
 
   tools = [
     vpsBoot
@@ -944,7 +954,7 @@ in
           (umask 077; head -c 32 /dev/urandom | base64 > /persist/vps/secrets/backup-key)
           say "backup key created: save /persist/vps/secrets/backup-key (and backup.env if using remote storage) somewhere off this server"
         fi
-        vps-check-notices || true
+        ${lib.getExe checkNotices} || true
         # A database copied while in use can be broken: take a consistent copy first
         # Runs as the agent: these files belong to the agent and must never be opened with root power
         runuser -u agent -- env -i HOME=/home/agent "${lib.getExe copyDatabases}"''

@@ -1,5 +1,8 @@
 # Starts a copy of the system and checks what agents and people rely on. Runs in `nix flake check`, also where virtual machines are not possible.
 { self, pkgs }:
+let
+  multiarch = if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu";
+in
 pkgs.testers.runNixOSTest {
   name = "senorvps";
   node.pkgsReadOnly = false;
@@ -27,7 +30,7 @@ pkgs.testers.runNixOSTest {
 
     server.wait_for_unit("multi-user.target")
     with subtest("ordinary paths exist"):
-        server.succeed("test -x /bin/sh -a -x /usr/bin/env -a -e /usr/share/zoneinfo/UTC -a -e /usr/lib/${if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64-linux-gnu" else "x86_64-linux-gnu"}/libz.so.1")
+        server.succeed("test -x /bin/sh -a -x /usr/bin/env -a -e /usr/share/zoneinfo/UTC -a -e /usr/lib/${multiarch}/libz.so.1")
         assert "bash" in server.succeed("readlink -f /bin/sh"), "parts of Nix need Bash here"
     with subtest("agent tools"):
         server.wait_for_unit("agent-root.service")
@@ -36,6 +39,13 @@ pkgs.testers.runNixOSTest {
         assert server.succeed("echo '0' | /run/current-system/agent/bin/jq -r 'strftime(\"%Y\")'").strip() == "1970"
     with subtest("settings arrive"):
         assert server.succeed("hostname").strip() == "server"
+    with subtest("notices reach admin only"):
+        server.succeed("printf 'pending notice\\n' > /run/vps-notices")
+        admin_notices = server.succeed("runuser -u admin -- env -i HOME=/tmp USER=admin bash -lic true 2>/dev/null").strip()
+        assert "pending notice" in admin_notices, admin_notices
+        agent_notices = server.succeed("runuser -u agent -- env -i HOME=/home/agent USER=agent bash -lic true 2>/dev/null").strip()
+        assert "pending notice" not in agent_notices, agent_notices
+        server.succeed("rm -f /run/vps-notices")
     with subtest("an agent is not root"):
         assert agent("id -un") == "agent"
         server.fail("runuser -u agent -- /run/wrappers/bin/sudo -n true")

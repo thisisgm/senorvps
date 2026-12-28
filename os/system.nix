@@ -8,6 +8,18 @@
 let
   settings = config.vps;
   inherit (config.vps) release;
+  consoleParams =
+    if pkgs.stdenv.hostPlatform.isAarch64 then
+      [
+        "console=tty0"
+        "console=ttyAMA0,115200"
+        "console=ttyS0,115200"
+      ]
+    else
+      [
+        "console=tty0"
+        "console=ttyS0,115200"
+      ];
   uplink = pkgs.writeShellApplication {
     name = "vps-uplink";
     runtimeInputs = [ pkgs.coreutils ];
@@ -139,9 +151,7 @@ in
     "xen_blkfront"
   ];
   boot.initrd.supportedFilesystems = [ "ext4" ];
-  boot.kernelParams = [
-    "console=tty0"
-    "console=ttyS0,115200"
+  boot.kernelParams = consoleParams ++ [
     "panic=20"
     "boot.panic_on_fail"
     "systemd.crash_action=reboot"
@@ -283,6 +293,9 @@ in
       cat /run/vps-notices
       printf '\n'
     fi
+  '';
+  environment.loginShellInit = ''
+    . /etc/profile.d/vps-notices.sh
   '';
 
   # --- network ---

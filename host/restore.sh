@@ -74,16 +74,34 @@ mkdir -p /nixos/vps/secrets && chmod 700 /nixos/vps/secrets; (umask 077; printf 
 if [ -f /nixos/restore/.senorvps-restore ]; then rm -rf /nixos/restore; fi
 echo restored > /nixos/vps/update/toml
 echo "restored $(du -sh /nixos/home | cut -f1) in $(( $(date +%s) - t0 )) s"
+dumps=/nixos/home/agent/.local/state/restored-dumps
 dump_note=0
 for name in postgres.sql mariadb.sql redis.rdb; do
-  p="/nixos/home/agent/.local/state/db-copy/$name"
-  if [ -f "$p" ] && [ ! -L "$p" ]; then
-    if [ "$dump_note" -eq 0 ]; then
-      echo "database dumps found; after first boot import them into their services:"
-      dump_note=1
-    fi
-    echo "  $p"
+  p="$c/$name"
+  if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
+    echo "unsafe database dump: stop" >&2; exit 1
   fi
+  [ -f "$p" ] || continue
+  home_real=$(realpath -e /nixos/home/agent) || { echo "missing agent home: stop" >&2; exit 1; }
+  [ "$home_real" = /nixos/home/agent ] || { echo "unsafe agent home: stop" >&2; exit 1; }
+  c_real=$(realpath -e "$c") || { echo "unsafe database copy path: stop" >&2; exit 1; }
+  case "$c_real/" in "$home_real"/*) ;; *) echo "unsafe database copy path: stop" >&2; exit 1 ;; esac
+  if [ -e "$dumps" ] || [ -L "$dumps" ]; then
+    [ -d "$dumps" ] && [ ! -L "$dumps" ] || { echo "unsafe restored dump directory: stop" >&2; exit 1; }
+  fi
+  setpriv --reuid=1000 --regid=1000 --clear-groups -- install -d -m 700 -- "$dumps" || { echo "cannot create restored dump directory: stop" >&2; exit 1; }
+  dumps_real=$(realpath -e "$dumps") || { echo "unsafe restored dump directory: stop" >&2; exit 1; }
+  [ "$dumps_real" = "$dumps" ] || { echo "unsafe restored dump directory: stop" >&2; exit 1; }
+  dest="$dumps/$name"
+  if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
+    echo "unsafe restored dump destination: stop" >&2; exit 1
+  fi
+  setpriv --reuid=1000 --regid=1000 --clear-groups -- mv -fT -- "$p" "$dest" || { echo "cannot move database dump $name: stop" >&2; exit 1; }
+  if [ "$dump_note" -eq 0 ]; then
+    echo "database dumps found; after first boot import them into their services:"
+    dump_note=1
+  fi
+  echo "  /home/agent/.local/state/restored-dumps/$name"
 done
 if [ "$db_failed" -ne 0 ]; then
   echo "restore incomplete: one or more databases failed" >&2

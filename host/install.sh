@@ -15,6 +15,7 @@ Options:
   --tailscale-login-server <url>   custom Tailscale control server for that join
   --hostname <name>                Tailscale hostname (default name from server.toml)
   --restore <repo>                 restore a backup into the new system before restart
+  --allow-unjoined                 skip the pre-restart Tailscale join (console-only testing)
   --reboot                         reboot at the end
   --no-reboot                      do not reboot at the end (default)
   -h, --help                       show this help
@@ -33,7 +34,9 @@ ts_login_server=${TS_LOGIN_SERVER:-}
 hostname_override=${VPS_HOSTNAME:-}
 restore_repo=${VPS_RESTORE_REPO:-}
 do_reboot=0
+allow_unjoined=0
 positional_deadline=0
+restore_pw=
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -66,6 +69,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "--restore needs a value: stop, nothing changed" >&2; exit 1; }
       restore_repo=$2; shift 2 ;;
     --restore=*) restore_repo=${1#*=}; shift ;;
+    --allow-unjoined) allow_unjoined=1; shift ;;
     --reboot) do_reboot=1; shift ;;
     --no-reboot) do_reboot=0; shift ;;
     -*)
@@ -82,6 +86,9 @@ done
 
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || { echo "deadline must be a positive integer: stop, nothing changed" >&2; exit 1; }
 [ -n "$pub" ] || { echo "download address is empty: stop, nothing changed" >&2; exit 1; }
+if [ -n "$server_toml_file" ] && [ -n "$restore_repo" ]; then
+  echo "--server-toml cannot be combined with --restore: stop, nothing changed" >&2; exit 1
+fi
 if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
   echo "server.toml file not readable: $server_toml_file: stop, nothing changed" >&2; exit 1
 fi
@@ -95,18 +102,44 @@ fi
 
 host_arch=$(uname -m)
 [ "$host_arch" = "@ARCH@" ] || { echo "installer is for @ARCH@, this machine is $host_arch: stop, nothing changed" >&2; exit 1; }
+cfg_name=server
+if [ "$host_arch" = aarch64 ]; then cfg_name=server-aarch64; fi
 
 t0=$(date +%s); step(){ echo "[$(( $(date +%s) - t0 ))s] $*"; }
 ts_pid=
 ts_key=
-cleanup_ts(){
+ts_run=
+restore_pw_file=
+cleanup(){
+  if [ -n "$restore_pw_file" ]; then rm -f -- "$restore_pw_file"; fi
   if [ -n "$ts_key" ]; then rm -f -- "$ts_key"; fi
   if [ -n "$ts_pid" ] && kill -0 "$ts_pid" 2>/dev/null; then
     kill "$ts_pid" 2>/dev/null || true
     wait "$ts_pid" 2>/dev/null || true
   fi
+  if [ -n "$ts_run" ]; then rm -rf -- "$ts_run"; fi
 }
-trap cleanup_ts EXIT
+trap cleanup EXIT
+
+if [ -n "$restore_repo" ]; then
+  if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
+    [ -r "$RESTIC_PASSWORD_FILE" ] && [ -s "$RESTIC_PASSWORD_FILE" ] || {
+      echo "backup password file is not readable or empty: $RESTIC_PASSWORD_FILE: stop, nothing changed" >&2; exit 1
+    }
+  elif [ -n "${RESTIC_PASSWORD:-}" ]; then
+    :
+  elif [ -t 0 ]; then
+    IFS= read -rs -p "Backup password: " restore_pw || restore_pw=
+    printf '\n' >&2
+    [ -n "$restore_pw" ] || { echo "backup password is empty: stop, nothing changed" >&2; exit 1; }
+    restore_pw_file=$(umask 077; mktemp /tmp/senorvps-restic-key.XXXXXX)
+    chmod 600 "$restore_pw_file"
+    printf '%s\n' "$restore_pw" > "$restore_pw_file"
+    restore_pw=
+  else
+    echo "--restore needs RESTIC_PASSWORD_FILE, RESTIC_PASSWORD, or an interactive terminal: stop, nothing changed" >&2; exit 1
+  fi
+fi
 
 parse_server_name() {
   [ -r "$1" ] || return 0
@@ -123,24 +156,49 @@ parse_server_name() {
 }
 
 join_host_tailscale() {
-  local ts_host keyfile
+  local mode=$1 ts_host keyfile ts_sock
   ts_host=$hostname_override
   if [ -z "$ts_host" ]; then
     ts_host=$(parse_server_name /nixos/vps/server.toml)
     [ -n "$ts_host" ] || ts_host=$(hostname -s)
   fi
-  keyfile=$(umask 077; mktemp /tmp/senorvps-ts-key.XXXXXX)
-  ts_key=$keyfile
-  chmod 600 "$keyfile"
-  cat -- "$ts_authkey_file" > "$keyfile"
-  [ -s "$keyfile" ] || { echo "Tailscale auth key file is empty: stop" >&2; exit 1; }
-  mkdir -p /nixos/var/lib/tailscale /run/tailscale /nixos/vps /nixos/var/log
-  "$sys/sw/bin/tailscaled" --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock > /nixos/var/log/tailscale-join.log 2>&1 < /dev/null &
+  if pgrep -x tailscaled >/dev/null 2>&1 || [ -S /run/tailscale/tailscaled.sock ]; then
+    echo "host tailscaled is active: stop it before joining for the new system so state is isolated" >&2
+    exit 1
+  fi
+  if [ "$mode" = key ]; then
+    keyfile=$(umask 077; mktemp /tmp/senorvps-ts-key.XXXXXX)
+    ts_key=$keyfile
+    chmod 600 "$keyfile"
+    cat -- "$ts_authkey_file" > "$keyfile"
+    [ -s "$keyfile" ] || { echo "Tailscale auth key file is empty: stop" >&2; exit 1; }
+  fi
+  mkdir -p /nixos/var/lib/tailscale /nixos/vps /nixos/var/log
+  ts_run=$(mktemp -d)
+  ts_sock=$ts_run/tailscaled.sock
+  "$sys/sw/bin/tailscaled" --statedir=/nixos/var/lib/tailscale --state=/nixos/var/lib/tailscale/tailscaled.state --socket="$ts_sock" > /nixos/var/log/tailscale-join.log 2>&1 < /dev/null &
   ts_pid=$!
-  for _ in $(seq 30); do [ -S /run/tailscale/tailscaled.sock ] && break; sleep 1; done
-  local ts_args=(--socket=/run/tailscale/tailscaled.sock up --auth-key="file:$keyfile" --hostname="$ts_host")
+  for _ in $(seq 30); do
+    kill -0 "$ts_pid" 2>/dev/null || { echo "temporary tailscaled exited before its socket was ready: see /nixos/var/log/tailscale-join.log: stop" >&2; exit 1; }
+    [ -S "$ts_sock" ] && break
+    sleep 1
+  done
+  if ! kill -0 "$ts_pid" 2>/dev/null || [ ! -S "$ts_sock" ]; then
+    echo "temporary tailscaled did not become ready: see /nixos/var/log/tailscale-join.log: stop" >&2
+    exit 1
+  fi
+  local ts_args=(--socket="$ts_sock" up --hostname="$ts_host")
+  if [ "$mode" = key ]; then ts_args+=(--auth-key="file:$keyfile"); fi
   if [ -n "$ts_login_server" ]; then ts_args+=(--login-server="$ts_login_server"); fi
-  timeout 120 "$sys/sw/bin/tailscale" "${ts_args[@]}"
+  if [ "$mode" = key ]; then
+    timeout 120 "$sys/sw/bin/tailscale" "${ts_args[@]}"
+  else
+    timeout 600 "$sys/sw/bin/tailscale" "${ts_args[@]}"
+  fi
+  if [ -n "$ts_login_server" ]; then
+    printf '%s\n' "$ts_login_server" > /nixos/vps/tailscale-login-server
+    chmod 0644 /nixos/vps/tailscale-login-server
+  fi
   touch /nixos/vps/tailscale-joined
   kill "$ts_pid" 2>/dev/null || true
   wait "$ts_pid" 2>/dev/null || true
@@ -187,6 +245,15 @@ else
   fi
 fi
 mv -f -- "$toml" /nixos/vps/server.toml
+if [ -n "$server_toml_file" ]; then
+  step "build system with custom server.toml"
+  built=$("$sys/sw/bin/nix" --extra-experimental-features "nix-command flakes" build --offline --no-link --print-out-paths --no-write-lock-file "path:$sys/etc/vps/source#nixosConfigurations.${cfg_name}.config.system.build.toplevel" --override-input settings path:/nixos/vps/server.toml) || {
+    echo "rebuild with custom server.toml failed: stop" >&2; exit 1
+  }
+  [ -n "$built" ] && [ -x "$built/init" ] || { echo "rebuild with custom server.toml produced no system: stop" >&2; exit 1; }
+  sys=$built
+  ln -sfn "$sys" /nix/var/nix/profiles/system-1-link
+fi
 echo '@RELEASE_KEY@' > /nixos/vps/release.pub
 sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
 tr -d '\n' < /etc/machine-id > /nixos/etc/machine-id; echo >> /nixos/etc/machine-id
@@ -252,11 +319,23 @@ if g4: print(f"\n[Route]\nGateway={g4}\nGatewayOnLink=yes")
 P
 if [ -n "$restore_repo" ]; then
   step "restore data"
+  if [ -n "$restore_pw_file" ]; then export RESTIC_PASSWORD_FILE=$restore_pw_file; fi
   if [ -x "$restore_script" ]; then "$restore_script" "$restore_repo"; else bash "$restore_script" "$restore_repo"; fi
 fi
-if [ -n "$ts_authkey_file" ]; then
-  step "join Tailscale"
-  join_host_tailscale
+if [ ! -e /nixos/vps/tailscale-joined ]; then
+  if [ -n "$ts_authkey_file" ]; then
+    step "join Tailscale"
+    join_host_tailscale key
+  elif [ "$allow_unjoined" -eq 1 ]; then
+    step "skip Tailscale join (--allow-unjoined)"
+  elif [ -t 0 ]; then
+    step "join Tailscale"
+    join_host_tailscale interactive
+  fi
+fi
+if [ ! -e /nixos/vps/tailscale-joined ] && [ "$allow_unjoined" -ne 1 ]; then
+  echo "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing" >&2
+  exit 1
 fi
 uuid=$(findmnt -no UUID /); bootuuid=$(findmnt -no UUID --target /boot/grub | head -1); bootfs=$(findmnt -no FSTYPE --target /boot/grub | head -1); mkdir -p /run/vps/disk; mountpoint -q /run/vps/disk || mount --bind / /run/vps/disk
 sub(){ echo "UUID=$uuid:$1:ext4:X-mount.subdir=$2,noatime"; }
@@ -275,10 +354,10 @@ echo "SenorVPS install finished and ready for its first trial boot."
 echo
 echo "Trial deadline: ${deadline} s. After reboot, SSH in and run: sudo vps-confirm"
 if [ ! -e /nixos/vps/tailscale-joined ]; then
-  echo "Join Tailscale and open T3 Code over HTTPS on the tailnet: sudo vps-join"
-else
-  echo "Tailscale is joined already."
+  echo "Tailscale is not joined yet."
 fi
+echo "After first boot, run: sudo vps-join"
+echo "It joins Tailscale if needed and opens T3 Code over HTTPS on the tailnet."
 echo "Reclaim old OS disk space once confirmed: sudo vps-finish"
 echo "After the first backup, copy /persist/vps/secrets/backup-key off this server, then run: sudo vps-ack-backup-key"
 echo "Check status and notices: sudo vps-status"

@@ -43,12 +43,12 @@ rel_key=$(cat "$PUB_DIR/release.pub")
 [ -n "$rel_key" ] || { echo "missing release key: stop" >&2; exit 1; }
 gb=$(( $(du -scB1M "${P[@]}" | tail -1 | cut -f1) / 1024 + 5 ))
 nix shell nixpkgs#gnused -c sed \
-  -e "s|@SYSTEM_SHA256@|$sys_sha|" \
-  -e "s|@TOML_SHA256@|$toml_sha|" \
-  -e "s|@RELEASE_KEY@|$rel_key|" \
-  -e "s|@NEED_GB@|$gb|" \
-  -e "s|@PUB_URL@|$PUB_URL|" \
-  -e "s|@ARCH@|$ARCH|" \
+  -e "s|@SYSTEM_SHA256@|$sys_sha|g" \
+  -e "s|@TOML_SHA256@|$toml_sha|g" \
+  -e "s|@RELEASE_KEY@|$rel_key|g" \
+  -e "s|@NEED_GB@|$gb|g" \
+  -e "s|@PUB_URL@|$PUB_URL|g" \
+  -e "s|@ARCH@|$ARCH|g" \
   "$SRC_DIR/host/install.sh" > "$PUB_DIR/install.sh"
 if grep -n '@[A-Z0-9_]*@' "$PUB_DIR/install.sh"; then echo 'a value is missing in install.sh: stop'; exit 1; fi
 ls -l "$PUB_DIR"
