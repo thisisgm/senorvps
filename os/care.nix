@@ -506,27 +506,42 @@ let
   update = shWith "vps-update" [ vpsBoot health t3Idle ] ''
     ${say}
     ${recordIncident}
-    C=${lib.escapeShellArg settings.updates.channel}; if [ -z "$C" ]; then echo "no update channel configured"; exit 0; fi
+    C=${lib.escapeShellArg settings.updates.channel}
     W=/persist/vps/update; mkdir -p "$W"; cd "$W" || exit 1; now=$(cat /etc/vps/release)
     exec 9> /run/vps-update.lock; flock -n 9 || { echo "another update is running"; exit 0; }
     if systemctl is-active -q vps-undo; then say "an earlier update was interrupted: waiting until it is taken back"; exit 0; fi
-    lv=""
-    if lv=$(curl -fsS -m 20 "$C/latest" 2>/dev/null | tr -d '[:space:]') && [[ "$lv" =~ ^[1-9][0-9]*$ ]]; then
-      curl -fsS -m 20 -o new.json "$C/releases/$lv.json"
-      curl -fsS -m 20 -o new.json.minisig "$C/releases/$lv.json.minisig"
+    toml=$(sha256sum /persist/vps/server.toml | cut -c1-16)
+    if [ -z "$C" ]; then
+      if [ "$toml" = "$(cat toml 2>/dev/null)" ]; then
+        rm -f reboot-pending
+        echo "no update channel configured; server.toml unchanged"
+        exit 0
+      fi
+      s=/etc/vps/source; v=$now; urgent=false
     else
-      curl -fsS -m 20 -o new.json "$C/release.json"
-      curl -fsS -m 20 -o new.json.minisig "$C/release.json.minisig"
+      lv=""
+      if lv=$(curl -fsS -m 20 "$C/latest" 2>/dev/null | tr -d '[:space:]') && [[ "$lv" =~ ^[1-9][0-9]*$ ]]; then
+        curl -fsS -m 20 -o new.json "$C/releases/$lv.json"
+        curl -fsS -m 20 -o new.json.minisig "$C/releases/$lv.json.minisig"
+      else
+        curl -fsS -m 20 -o new.json "$C/release.json"
+        curl -fsS -m 20 -o new.json.minisig "$C/release.json.minisig"
+      fi
+      minisign -Vqm new.json -P "$(cat /persist/vps/release.pub)" || { say "update refused: release file is not signed by us"; exit 1; }
+      v=$(jq -r .version new.json); flake=$(jq -r .source new.json); urgent=$(jq -r '.urgent // false' new.json)
+      if [ "$v" -lt "$now" ]; then say "update refused: version $v is older than $now"; exit 1; fi
+      [ "$v" = "$now" ] && [ "$toml" = "$(cat toml 2>/dev/null)" ] && { rm -f reboot-pending; echo "nothing new"; exit 0; }
     fi
-    minisign -Vqm new.json -P "$(cat /persist/vps/release.pub)" || { say "update refused: release file is not signed by us"; exit 1; }
-    v=$(jq -r .version new.json); flake=$(jq -r .source new.json); urgent=$(jq -r '.urgent // false' new.json)
-    if [ "$v" -lt "$now" ]; then say "update refused: version $v is older than $now"; exit 1; fi
-    toml=$(sha256sum /persist/vps/server.toml | cut -c1-16); key="$v:$toml"
-    [ "$v" = "$now" ] && [ "$toml" = "$(cat toml 2>/dev/null)" ] && { rm -f reboot-pending; echo "nothing new"; exit 0; }
+    key="$v:$toml"
     grep -qxF "$key" skipped 2>/dev/null && { rm -f reboot-pending; echo "version $v failed before, waiting for next"; exit 0; }
     free=$(df --output=avail -BM /nix | tail -1 | tr -dc 0-9); [ "$free" -ge 1500 ] || { say "update postponed: only $free MB free"; exit 1; }
-    nix copy --option narinfo-cache-negative-ttl 0 --from "$C" "$flake" || { say "update refused: contents of version $v are not signed or not complete"; exit 1; }
-    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$flake#nixosConfigurations.${
+    if [ -n "$C" ]; then
+      nix copy --option narinfo-cache-negative-ttl 0 --from "$C" "$flake" || { say "update refused: contents of version $v are not signed or not complete"; exit 1; }
+      src=$flake
+    else
+      src=$(readlink -f "$s")
+    fi
+    new=$(nix build --option narinfo-cache-negative-ttl 0 --no-link --print-out-paths --no-write-lock-file "path:$src#nixosConfigurations.${
       if pkgs.stdenv.hostPlatform.isAarch64 then "server-aarch64" else "server"
     }.config.system.build.toplevel" --override-input settings path:/persist/vps/server.toml) || { say "version $v: could not be prepared"; exit 1; }
     echo -n > broken-before; b=$(vps-health 20) || echo "''${b#missing:}" > broken-before
@@ -1111,13 +1126,26 @@ in
         fi''
     );
   };
-  systemd.services = lib.mkIf (settings.backup.to != "") {
-    restic-backups-server.serviceConfig = {
+  systemd.services.restic-backups-server = lib.mkIf (settings.backup.to != "") {
+    serviceConfig = {
       Nice = 10;
       IOSchedulingClass = "idle";
       TimeoutStartSec = "6h";
     };
   };
+  # The built system keeps its own flake source, including host scripts such as restore.sh.
+  environment.etc."vps/source".source = lib.mkForce (
+    lib.fileset.toSource {
+      root = ./..;
+      fileset = lib.fileset.unions [
+        ../flake.nix
+        ../flake.lock
+        ../server.toml
+        ./.
+        ../host
+      ];
+    }
+  );
   systemd.tmpfiles.settings.vps-secrets = {
     "/persist/vps/secrets".d.mode = "0700";
     "/persist/vps/secrets/backup.env".f.mode = "0600";

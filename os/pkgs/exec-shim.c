@@ -13,29 +13,39 @@
 #error "SHIM_FALLBACK is required for SHIM_HOME"
 #endif
 
+static int is_self(const char *path) {
+  struct stat self;
+  struct stat target;
+  if (stat("/proc/self/exe", &self) != 0) return 0;
+  if (stat(path, &target) != 0) return 0;
+  return self.st_dev == target.st_dev && self.st_ino == target.st_ino;
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   const char *home = getenv("HOME");
   if (home && *home) {
+    int is_python = strcmp(SHIM_NAME, "python") == 0 || strcmp(SHIM_NAME, "python3") == 0;
     size_t cap = strlen(home) + sizeof("/.local/share/node-shims/") + strlen(SHIM_NAME) + 1;
     char *path = malloc(cap);
     if (path) {
-      if (strcmp(SHIM_NAME, "python") == 0 || strcmp(SHIM_NAME, "python3") == 0) {
+      if (is_python) {
         snprintf(path, cap, "%s/.local/share/python/bin/%s", home, SHIM_NAME);
-        if (access(path, X_OK) == 0) {
+        if (access(path, X_OK) == 0 && !is_self(path)) {
           argv[0] = path;
           execv(path, argv);
         }
-      }
-      snprintf(path, cap, "%s/.local/share/node-shims/%s", home, SHIM_NAME);
-      if (access(path, X_OK) == 0) {
-        argv[0] = path;
-        execv(path, argv);
-      }
-      snprintf(path, cap, "%s/.local/bin/%s", home, SHIM_NAME);
-      if (access(path, X_OK) == 0) {
-        argv[0] = path;
-        execv(path, argv);
+      } else {
+        snprintf(path, cap, "%s/.local/share/node-shims/%s", home, SHIM_NAME);
+        if (access(path, X_OK) == 0 && !is_self(path)) {
+          argv[0] = path;
+          execv(path, argv);
+        }
+        snprintf(path, cap, "%s/.local/bin/%s", home, SHIM_NAME);
+        if (access(path, X_OK) == 0 && !is_self(path)) {
+          argv[0] = path;
+          execv(path, argv);
+        }
       }
       free(path);
     }

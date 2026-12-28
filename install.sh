@@ -19,7 +19,7 @@ Configuration options:
   --t3-first <version>              initial T3 Code version (default 0.1.17)
   --channel <url>                   update release channel URL (optional)
   --channel-key <key>               Nix cache public key for the channel
-  --release-key <key>               minisign release public key (optional)
+  --release-key <key>               minisign release public key (required with --channel)
   --backup-to <repo>                restic repository URL or path (optional)
   --fleet-slot <0..6>               fleet stagger slot (default 0)
   --fleet-peers <csv>               comma-separated fleet peers (optional)
@@ -52,6 +52,7 @@ timezone_re='^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$'
 channel_re='^$|^(https?|file)://[^[:space:]'"'"'"]+$'
 t3_re='^$|^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)*$'
 key_re='(^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
+clean_key_re='^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com)[[:space:]]+[A-Za-z0-9+/]+={0,3}([[:space:]].*)?$'
 
 name=${VPS_NAME:-}
 timezone=${VPS_TIMEZONE:-}
@@ -77,7 +78,6 @@ do_reboot=0
 allow_unjoined=0
 assume_yes=0
 dry_run=
-backup_configured=0
 host_arch=
 cfg_name=
 input_fd=0
@@ -95,10 +95,6 @@ ts_pid=
 ts_key=
 ts_run=
 script_tmp=
-script_dir=
-if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
-  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
-fi
 
 cleanup() {
   if [ -n "$toml_tmp" ]; then rm -f -- "$toml_tmp"; fi
@@ -205,10 +201,37 @@ validate_ssh_key() {
   [[ $s =~ $key_re ]]
 }
 
+validate_clean_ssh_key() {
+  local s=$1
+  case $s in \#*) return 1 ;; esac
+  [[ $s != *$'\n'* && $s != *$'\r'* ]] || return 1
+  [[ $s =~ $clean_key_re ]]
+}
+
+key_identity() {
+  local s=$1 tok have_type=0
+  for tok in $s; do
+    if [ "$have_type" -eq 0 ]; then
+      case $tok in
+        ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)
+          have_type=1
+          printf '%s' "$tok"
+          ;;
+      esac
+    else
+      printf ' %s' "$tok"
+      return 0
+    fi
+  done
+  return 1
+}
+
 key_exists() {
-  local candidate=$1 existing
+  local candidate=$1 candidate_id existing existing_id
+  candidate_id=$(key_identity "$candidate") || return 1
   for existing in "${ssh_keys[@]}"; do
-    if [ "$existing" = "$candidate" ]; then return 0; fi
+    existing_id=$(key_identity "$existing") || continue
+    if [ "$existing_id" = "$candidate_id" ]; then return 0; fi
   done
   return 1
 }
@@ -232,16 +255,27 @@ load_key_file() {
   done < "$file"
 }
 
+load_detected_key_file() {
+  local file=$1 line cleaned
+  [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    cleaned=$(trim_space "$line")
+    case $cleaned in ''|\#*) continue ;; esac
+    if validate_clean_ssh_key "$cleaned"; then append_key "$cleaned"; fi
+  done < "$file"
+}
+
 auto_detect_keys() {
   local file home
-  file=/root/.ssh/authorized_keys
-  if [ -r "$file" ]; then load_key_file "$file" 0; fi
   if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
     home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
-    if [ -n "$home" ] && [ -r "$home/.ssh/authorized_keys" ]; then
-      load_key_file "$home/.ssh/authorized_keys" 0
-    fi
+    if [ -n "$home" ]; then load_detected_key_file "$home/.ssh/authorized_keys"; fi
   fi
+  for file in /home/*/.ssh/authorized_keys; do
+    [ -r "$file" ] || continue
+    load_detected_key_file "$file"
+  done
+  load_detected_key_file /root/.ssh/authorized_keys
 }
 
 sanitize_name() {
@@ -265,23 +299,77 @@ detect_timezone() {
   printf '%s' "$tz"
 }
 
+validate_ipv4() {
+  local addr=$1 octet
+  local -a octets
+  [[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS='.' read -r -a octets <<< "$addr"
+  for octet in "${octets[@]}"; do
+    [[ $octet =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+    [ "$octet" -le 255 ] || return 1
+  done
+}
+
+validate_ipv6() {
+  local addr=$1 part group total=0
+  local -a groups=()
+  [[ $addr == *:* && $addr =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+  [[ $addr != *:::* ]] || return 1
+  case $addr in
+    *::*::*) return 1 ;;
+  esac
+  if [[ $addr == *::* ]]; then
+    local left=${addr%%::*} right=${addr#*::}
+    for part in "$left" "$right"; do
+      [ -n "$part" ] || continue
+      IFS=':' read -r -a groups <<< "$part"
+      for group in "${groups[@]}"; do
+        [[ $group =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+      done
+      total=$(( total + ${#groups[@]} ))
+    done
+    [ "$total" -le 7 ] || return 1
+  else
+    IFS=':' read -r -a groups <<< "$addr"
+    [ "${#groups[@]}" -eq 8 ] || return 1
+    for group in "${groups[@]}"; do
+      [[ $group =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    done
+  fi
+}
+
+validate_hostname() {
+  local host=$1 trimmed label
+  local -a labels
+  trimmed=$host
+  if [[ $trimmed == *. ]]; then trimmed=${trimmed%.}; fi
+  [ -n "$trimmed" ] && [ "${#trimmed}" -le 253 ] || return 1
+  [[ $trimmed =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]] || return 1
+  IFS='.' read -r -a labels <<< "$trimmed"
+  label=${labels[${#labels[@]}-1]}
+  [[ ! $label =~ ^[0-9]+$ ]]
+}
+
 validate_peer() {
-  local p=$1 port host octet
+  local p=$1 port host
+  port=
   [[ $p != *$'\n'* && $p != *$'\r'* && $p != *' '* && $p != *$'\t'* ]] || return 1
   if [[ $p == \[* ]]; then
-    [[ $p =~ ^\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?$ ]] || return 1
+    [[ $p =~ ^\[([0-9A-Fa-f:]+)\](:([0-9]{1,5}))?$ ]] || return 1
+    host=${BASH_REMATCH[1]}
+    port=${BASH_REMATCH[3]:-}
+    validate_ipv6 "$host" || return 1
   else
-    [[ $p =~ ^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]{1,5})?$ ]] || return 1
-    host=${p%%:*}
-    if [[ $host =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-      local IFS=.
-      for octet in $host; do
-        if [ "$((10#$octet))" -gt 255 ]; then return 1; fi
-      done
+    [[ $p =~ ^([^:]+)(:([0-9]{1,5}))?$ ]] || return 1
+    host=${BASH_REMATCH[1]}
+    port=${BASH_REMATCH[3]:-}
+    if [[ $host =~ ^[0-9.]+$ ]]; then
+      validate_ipv4 "$host" || return 1
+    else
+      validate_hostname "$host" || return 1
     fi
   fi
-  if [[ $p =~ :([0-9]{1,5})$ ]]; then
-    port=${BASH_REMATCH[1]}
+  if [ -n "$port" ]; then
     port=$((10#$port))
     if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then return 1; fi
   fi
@@ -327,16 +415,116 @@ toml_escape() {
 validate_toml_file() {
   local file=$1
   [ -r "$file" ] || die "server.toml is not readable: $file"
-  if command -v python3 >/dev/null 2>&1 && python3 -c 'import tomllib' >/dev/null 2>&1; then
-    python3 - "$file" <<'PY' || die "server.toml validation failed: $file"
-import re, sys, tomllib
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$file" <<'PY' || die "server.toml validation failed: $file"
+import re, sys
 
 def bad(message):
     print("server.toml: " + message, file=sys.stderr)
     sys.exit(1)
 
+path = sys.argv[1]
 try:
-    with open(sys.argv[1], "rb") as fh:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+if tomllib is None:
+    def strip_comment(line):
+        in_str = False
+        esc = False
+        out = []
+        for ch in line:
+            if in_str:
+                out.append(ch)
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                    out.append(ch)
+                elif ch == "#":
+                    break
+                else:
+                    out.append(ch)
+        if in_str:
+            bad("unterminated string")
+        return "".join(out).strip()
+
+    def bracket_delta(text):
+        delta = 0
+        in_str = False
+        esc = False
+        for ch in text:
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "[":
+                    delta += 1
+                elif ch == "]":
+                    delta -= 1
+        return delta
+
+    depth = 0
+    saw_section = False
+    with open(path, encoding="utf-8") as fh:
+        for number, raw in enumerate(fh, 1):
+            line = strip_comment(raw.rstrip("\n"))
+            if not line:
+                continue
+            if depth > 0:
+                if line.startswith("["):
+                    bad(f"line {number}: unexpected section header inside array")
+                depth += bracket_delta(line)
+                if depth < 0:
+                    bad(f"line {number}: unbalanced brackets")
+                continue
+            if line.startswith("["):
+                if not re.match(r"^\[[A-Za-z0-9_.-]+\]$", line):
+                    bad(f"line {number}: invalid section header")
+                saw_section = True
+                continue
+            m = re.match(r"^([A-Za-z0-9_-]+)\s*=\s*(.+)$", line)
+            if not m:
+                bad(f"line {number}: invalid key=value line")
+            value = m.group(2).strip()
+            if not value:
+                bad(f"line {number}: missing value")
+            delta = bracket_delta(value)
+            if value.startswith("["):
+                depth += delta
+                if depth < 0:
+                    bad(f"line {number}: unbalanced brackets")
+            elif delta != 0:
+                bad(f"line {number}: unbalanced brackets")
+            elif value.startswith('"'):
+                if not re.match(r'^"(?:[^"\\]|\\.)*"$', value):
+                    bad(f"line {number}: invalid string value")
+            elif value in ("true", "false"):
+                pass
+            elif re.match(r"^-?[0-9]+$", value):
+                pass
+            else:
+                bad(f"line {number}: invalid value")
+    if depth != 0:
+        bad("unbalanced brackets")
+    if not saw_section:
+        bad("missing section header")
+    sys.exit(0)
+
+try:
+    with open(path, "rb") as fh:
         data = tomllib.load(fh)
 except Exception as exc:
     bad("cannot parse TOML: " + str(exc))
@@ -389,7 +577,54 @@ if isinstance(fleet, dict):
     if not isinstance(fpeers, list) or any(not isinstance(p, str) for p in fpeers):
         bad("fleet.peers must be a list of strings")
 PY
-  fi
+}
+
+toml_has_backup() {
+  local file=$1
+  python3 - "$file" <<'PY'
+import re, sys
+path = sys.argv[1]
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+if tomllib is not None:
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except Exception:
+        sys.exit(1)
+    backup = data.get("backup", {})
+    dest = backup.get("to", "") if isinstance(backup, dict) else ""
+    sys.exit(0 if isinstance(dest, str) and dest else 1)
+in_backup = False
+for raw in open(path, encoding="utf-8"):
+    line = raw.strip()
+    if line.startswith("["):
+        in_backup = line == "[backup]"
+        continue
+    if in_backup:
+        m = re.match(r'^to\s*=\s*"((?:[^"\\]|\\.)*)"\s*(#.*)?$', line)
+        if m:
+            sys.exit(0 if m.group(1) else 1)
+sys.exit(1)
+PY
+}
+
+write_restore_bootstrap_toml() {
+  local out=$1 bname btz
+  bname=$(sanitize_name "$(hostname -s 2>/dev/null || echo server)")
+  btz=$(detect_timezone)
+  validate_timezone "$btz" || btz=UTC
+  {
+    printf 'name = "%s"\n' "$(toml_escape "$bname")"
+    printf 'timezone = "%s"\n' "$(toml_escape "$btz")"
+    printf '\n[admin]\nssh_keys = [\n  "ssh-ed25519 AAAA restore-bootstrap",\n]\n'
+    printf '\n[agents]\nroot = false\nt3_first = ""\n'
+    printf '\n[updates]\nwindow = "04:00"\nchannel = ""\nkeys = []\n'
+    printf '\n[backup]\nat = "03:30"\nto = ""\n'
+    printf '\n[fleet]\nslot = 0\npeers = []\n'
+  } > "$out"
 }
 
 write_toml() {
@@ -485,9 +720,11 @@ direct_preflight() {
   local free
   free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
   [ -n "$free" ] && [ "$free" -ge 10 ] || die "needs 10 GB free: stop, nothing changed"
-  if [ -e /nix ] && [ ! -e /nix/unpacked ] && [ ! -e /nix/.senorvps-bootstrap ]; then
+  if [ -e /nix ] && [ ! -e /nix/unpacked ] && [ ! -e /nix/.senorvps-managed ]; then
     die "/nix exists already: stop, nothing changed"
   fi
+  if [ -e /persist ] && [ ! -L /persist ]; then die "/persist exists already: stop, nothing changed"; fi
+  if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
 }
 
 ensure_prereqs() {
@@ -518,6 +755,7 @@ ensure_prereqs() {
 
 ensure_nix() {
   local nix_bin p tmp
+  export NIX_CONFIG="build-users-group ="
   nix_bin=
   tmp=
   if command -v nix >/dev/null 2>&1; then
@@ -531,12 +769,15 @@ ensure_nix() {
   fi
   if [ -z "$nix_bin" ]; then
     step "install Nix (single-user)"
+    # shellcheck disable=SC2174
+    mkdir -m 0755 -p /nix || die "cannot create /nix: stop"
+    : > /nix/.senorvps-managed || die "cannot write /nix/.senorvps-managed: stop"
     tmp=$(mktemp -d) || die "cannot create temporary directory"
     if ! curl -fsSL https://nixos.org/nix/install -o "$tmp/install-nix.sh"; then
       rm -rf -- "$tmp"
       die "download of the Nix installer failed"
     fi
-    if ! HOME=/root USER=root sh "$tmp/install-nix.sh" --no-daemon --yes --no-channel-add --no-modify-profile < /dev/null; then
+    if ! HOME=/root USER=root NIX_BECOME=true sh "$tmp/install-nix.sh" --no-daemon --yes --no-channel-add --no-modify-profile < /dev/null; then
       rm -rf -- "$tmp"
       die "Nix installation failed"
     fi
@@ -551,7 +792,6 @@ ensure_nix() {
       nix_bin=$(find /nix/store -maxdepth 3 -path '*-nix-*/bin/nix' -type f 2>/dev/null | head -n 1 || true)
     fi
     [ -n "$nix_bin" ] || die "Nix installation finished but the nix binary was not found"
-    touch /nix/.senorvps-bootstrap
   fi
   NIX_BIN=$nix_bin
   PATH="$(dirname "$NIX_BIN"):$PATH"
@@ -646,6 +886,14 @@ join_required() {
   die "Tailscale join is required so SSH is reachable after reboot; pass --tailscale-authkey-file <path> or run interactively, or pass --allow-unjoined for console-only testing"
 }
 
+check_tailscale_ready() {
+  if [ -z "$ts_authkey_file" ] && [ "$allow_unjoined" -ne 1 ] && [ ! -e /nixos/vps/tailscale-joined ]; then
+    if [ "$assume_yes" -eq 1 ] || ! ( : </dev/tty ) 2>/dev/null; then
+      join_required
+    fi
+  fi
+}
+
 join_host_tailscale() {
   local mode=$1 sys=$2 ts_host keyfile ts_sock
   ts_host=$(parse_server_name /nixos/vps/server.toml)
@@ -727,17 +975,13 @@ prepare_restore_password() {
 }
 
 fetch_restore_script() {
-  restore_script=$workdir/restore.sh
-  if [ -n "$script_dir" ] && [ -r "$script_dir/host/restore.sh" ]; then
-    cp -- "$script_dir/host/restore.sh" "$restore_script"
-  else
-    curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/host/restore.sh -o "$restore_script" || die "download of restore.sh failed: stop"
-  fi
-  chmod 0700 "$restore_script"
+  local sys=$1
+  restore_script=$sys/etc/vps/source/host/restore.sh
+  [ -r "$restore_script" ] || die "restore.sh is missing from the built system: stop"
 }
 
 direct_install() {
-  local sys toml_before toml_after mid keydir uuid bootuuid bootfs params sub_nix sub_persist
+  local sys toml_before toml_after mid keydir uuid bootuuid bootfs params sub_nix sub_persist backup_configured
   if [ -z "$host_arch" ]; then
     host_arch=$(uname -m)
     case $host_arch in
@@ -748,8 +992,6 @@ direct_install() {
   fi
   ensure_prereqs
   ensure_nix
-  if [ -e /persist ] && [ ! -L /persist ]; then die "/persist exists already: stop, nothing changed"; fi
-  if [ -L /persist ] && [ "$(readlink -f /persist || true)" != /nixos ]; then die "/persist points somewhere else: stop, nothing changed"; fi
   mkdir -p /nixos/vps/network /nixos/vps/update /nixos/var/lib/vps/ssh /nixos/var/lib/tailscale /nixos/var/log /nixos/etc
   if [ ! -e /persist ]; then ln -sfn /nixos /persist; fi
   cp -- "$toml_src" /nixos/vps/server.toml || die "cannot copy server.toml: stop"
@@ -785,7 +1027,7 @@ direct_install() {
   if [ -n "$restore_repo" ]; then
     step "restore data"
     prepare_restore_password
-    fetch_restore_script
+    fetch_restore_script "$sys"
     bash "$restore_script" "$restore_repo" || die "restore failed: stop"
     toml_after=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
     if [ "$toml_after" != "$toml_before" ]; then
@@ -798,6 +1040,8 @@ direct_install() {
     fi
   fi
   sha256sum /nixos/vps/server.toml | cut -c1-16 > /nixos/vps/update/toml
+  backup_configured=0
+  if toml_has_backup /nixos/vps/server.toml; then backup_configured=1; fi
   if [ ! -e /nixos/vps/tailscale-joined ]; then
     if [ -n "$ts_authkey_file" ]; then
       step "join Tailscale"
@@ -1000,11 +1244,11 @@ fi
 if [ -n "$server_toml_file" ] && [ ! -r "$server_toml_file" ]; then
   die "server.toml file not readable: $server_toml_file"
 fi
-if [ -n "$server_toml_file" ] && [ "$assume_yes" -eq 0 ]; then
-  : # existing server.toml skips the wizard
-fi
 if [ -n "$pub" ] && ! validate_channel "$pub"; then
   die "--pub must be an http, https, or file URL: $pub"
+fi
+if [ -n "$pub" ] && [ -z "$channel" ]; then
+  channel="${pub%/}/channel"
 fi
 if [ -z "$flake_ref" ] || [[ $flake_ref == *[[:space:]]* ]]; then
   die "--flake must be a non-empty flake reference"
@@ -1025,6 +1269,7 @@ if [ -n "$dry_run" ]; then
   [ -n "$dry_run" ] || die "--dry-run needs an output path"
   if [ -d "$dry_run" ]; then die "--dry-run path is a directory: $dry_run"; fi
 fi
+check_tailscale_ready
 
 if [ -z "$dry_run" ]; then
   if [ -n "$pub" ]; then
@@ -1039,6 +1284,10 @@ workdir=$(mktemp -d) || die "cannot create temporary directory"
 if [ -n "$server_toml_file" ]; then
   validate_toml_file "$server_toml_file"
   toml_src=$server_toml_file
+elif [ -n "$restore_repo" ]; then
+  toml_src=$workdir/server.toml
+  write_restore_bootstrap_toml "$toml_src"
+  validate_toml_file "$toml_src"
 else
   if [ -n "$name" ]; then
     validate_name "$name" || die "invalid server name: $name"
@@ -1134,9 +1383,23 @@ else
         fi
         echo "A cache public key is required when a channel is set." >&2
       done
-      prompt_line "Minisign release public key (optional, Enter to skip): " "$release_key"
-      if [ -n "$reply" ] && ! valid_token "$reply"; then die "invalid release public key: $reply"; fi
-      release_key=$reply
+      if [ -z "$pub" ]; then
+        while :; do
+          if [ -n "$release_key" ]; then
+            prompt_line "Minisign release public key (required, Enter to keep current): " "$release_key"
+          else
+            prompt_line "Minisign release public key (required): " ""
+          fi
+          if valid_token "$reply"; then
+            release_key=$reply
+            break
+          fi
+          if [ "$read_ok" -eq 0 ] || [ -z "$tty_src" ]; then
+            die "updates.channel requires a minisign release public key via --release-key"
+          fi
+          echo "A minisign release public key is required when a channel is set." >&2
+        done
+      fi
     fi
     while :; do
       prompt_line "Backup target (optional restic repo, Enter to skip): " "$backup_to"
@@ -1168,29 +1431,20 @@ else
       if [ "$read_ok" -eq 0 ] || [ -z "$tty_src" ]; then die "invalid fleet peers: $fleet_peers_csv"; fi
       echo "Invalid fleet peers. Use comma-separated hostnames, IPs, or bracket IPv6 with optional ports." >&2
     done
-  else
-    validate_timezone "$timezone" || die "invalid timezone: $timezone"
-    if [ -n "$channel" ]; then
-      validate_channel "$channel" || die "invalid update channel URL: $channel"
-      valid_token "$channel_key" || die "updates.channel requires a cache public key via --channel-key"
-      if [ -n "$release_key" ] && ! valid_token "$release_key"; then die "invalid release public key"; fi
-    else
-      if [ -n "$channel_key" ] || [ -n "$release_key" ]; then die "--channel-key and --release-key require --channel"; fi
-    fi
-    if [[ $backup_to =~ $backup_password_re ]]; then
-      die "backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=..."
-    fi
-    validate_backup_to "$backup_to" || die "invalid backup target: $backup_to"
-    [[ $t3_first =~ $t3_re ]] || die "invalid T3 Code version: $t3_first"
-    [[ $fleet_slot =~ ^[0-6]$ ]] || die "fleet slot must be 0..6: $fleet_slot"
-    parse_peers "$fleet_peers_csv" || die "invalid fleet peers: $fleet_peers_csv"
   fi
   if [ "${#ssh_keys[@]}" -eq 0 ]; then die "at least one admin SSH public key is required"; fi
+  validate_name "$name" || die "invalid server name: $name"
+  validate_timezone "$timezone" || die "invalid timezone: $timezone"
   if [ -n "$channel" ]; then
     validate_channel "$channel" || die "invalid update channel URL: $channel"
     [ -n "$channel_key" ] || die "updates.channel requires at least one public key in updates.keys"
     valid_token "$channel_key" || die "invalid channel public key"
-    if [ -n "$release_key" ] && ! valid_token "$release_key"; then die "invalid release public key: $release_key"; fi
+    if [ -z "$pub" ]; then
+      [ -n "$release_key" ] || die "updates.channel requires a minisign release public key via --release-key"
+      valid_token "$release_key" || die "invalid release public key: $release_key"
+    elif [ -n "$release_key" ] && ! valid_token "$release_key"; then
+      die "invalid release public key: $release_key"
+    fi
   else
     if [ -n "$channel_key" ] || [ -n "$release_key" ]; then die "--channel-key and --release-key require --channel"; fi
   fi
@@ -1198,7 +1452,9 @@ else
     die "backup.to holds a password that agents could read. Put it in /persist/vps/secrets/backup.env, for example RESTIC_REST_PASSWORD=..."
   fi
   validate_backup_to "$backup_to" || die "invalid backup target: $backup_to"
-  if [ -n "$backup_to" ]; then backup_configured=1; fi
+  [[ $t3_first =~ $t3_re ]] || die "invalid T3 Code version: $t3_first"
+  [[ $fleet_slot =~ ^[0-6]$ ]] || die "fleet slot must be 0..6: $fleet_slot"
+  parse_peers "$fleet_peers_csv" || die "invalid fleet peers: $fleet_peers_csv"
   toml_src=$workdir/server.toml
   write_toml "$toml_src"
   validate_toml_file "$toml_src"

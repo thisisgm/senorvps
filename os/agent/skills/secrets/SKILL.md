@@ -5,9 +5,11 @@ description: Manage project secrets with secretspec, request missing values thro
 
 # Secrets
 
-## Declare and inspect
+## Set up the provider once
+- A clean home has no provider backend yet: configure one once with `secretspec config global init`, or pass `--provider <backend>` to commands (for example `age`, `file`, `dotenv`, `onepassword`, or `setec`). Without this, commands fail with `No provider backend configured`.
 - Keep secret declarations in `secretspec.toml`, which is safe to commit. Secret values stay in the configured provider and never in git, `.env` files, logs, or chat.
-- Inspect what a project needs without revealing values with `secretspec check`. To migrate an existing `.env`, use `secretspec init`.
+- `secretspec init` creates the declarations in `secretspec.toml`. To migrate values from an existing `.env`, use `secretspec import dotenv://.env`.
+- Inspect missing values without revealing secrets using `secretspec check --no-prompt` for non-interactive agent checks.
 - System backup credentials belong in `/persist/vps/secrets/backup.env`, never in `server.toml`.
 
 ## Request missing secrets
