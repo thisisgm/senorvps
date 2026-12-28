@@ -14,13 +14,17 @@ description: SenorVPS server environment, package installation, preinstalled fas
 - Search, code and git: `rg`, `fd`, `sd`, `ast-grep`, `tokei`, `git`, `gh`, `lazygit`, `delta`, `just`, `shellcheck`, `hyperfine`.
 - Data and text: `jq`, `yq`, `sort`, `diff`, `wc`, `sqlite3`, `pdftotext`. Prefer the fast `jq`, `sort`, `diff`, and `wc` shims on PATH when their results match.
 - Images, media and archives: `vips` (for example `vips thumbnail in.jpg out.jpg 1200`), `magick`, `ffmpeg`, `yt-dlp`, `pigz`.
-- Build and run: `kache`, `mold`, `gcc`, `g++`, `cargo`, `rustc`, `go`, `node`, `pnpm`, `bun`, `python3`, `uv`.
+- Build and run: `kache`, `mold`, `sccache`, `gcc`, `g++`, `cargo`, `cargo-nextest`, `rustc`, `go`, `node`, `pnpm`, `bun`, `python3`, `uv`.
 - Browser and screens: `agent-browser` (`agent-browser skills get core`), Playwright (`channel: "chrome"`), and the `desktop` MCP tools (`screen_info` first for logins).
 
 ## Long-running jobs
 - Work that must outlive a chat, such as a build or dev server:
   `systemd-run --user -d --unit=<name> --expand-environment=no <command>`
 - T3 Code restarts at night for updates and stops processes you started outside user services.
+
+## Fleet and headroom
+- `fleet_status` (senormcp) reports per-node health, score, and drain status across `[fleet]` peers. Prefer non-draining nodes with spare headroom for delegation, and use `server_info` for local score and active runs.
+- `btop` shows live CPU, memory, and disk headroom; use `cargo-nextest` for Rust test runs and `sccache` for shared compilation caching.
 
 ## Containers and network
 - `docker`, `podman`, and `docker-compose` all use Podman behind a compatibility front.

@@ -4,12 +4,20 @@
 import argparse
 import datetime
 import hashlib
+import http.server
+import ipaddress
 import json
+import math
 import os
 import re
 import shutil
+import socket
+import sqlite3
 import stat
 import sys
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import yaml
@@ -29,9 +37,9 @@ SERVER_INSTRUCTIONS = (
     "Ubuntu-like Bash. Passwordless sudo, dpkg -i, "
     "systemctl --user, /etc/systemd/system. Preinstalled, no which or "
     "server_info probe: rg fd sd ast-grep tokei delta gh lazygit git "
-    "shellcheck hyperfine just; Data/text: jq, sort, diff, wc (fast "
-    "shims), yq, sqlite3, pdftotext; vips (vips thumbnail) magick "
-    "ffmpeg yt-dlp pigz; "
+    "shellcheck hyperfine just cargo-nextest sccache btop; Data/text: "
+    "jq, sort, diff, wc (fast shims), yq, sqlite3, pdftotext; vips "
+    "(vips thumbnail) magick ffmpeg yt-dlp pigz; "
     "node pnpm bun python3 uv go cargo rustc gcc g++ mold kache docker "
     "podman docker-compose; agent-browser (agent-browser skills get "
     "core), Playwright (channel: \"chrome\"), desktop MCP (screen_info "
@@ -39,7 +47,8 @@ SERVER_INSTRUCTIONS = (
     "-d --unit=<name> --expand-environment=no <cmd>. Load skills only "
     "when relevant: senorvps-environment, senorvps-browser-and-screens, "
     "senorvps-services-and-databases. server_info only for live RAM, "
-    "disk, CPU count, release version. "
+    "disk, CPU count, release version. fleet_status for multi-node "
+    "load/drain-aware delegation alongside t3-code. "
     "MCP boundaries: use t3-code MCP for threads, delegation, PRs/CI, projects, "
     "linked environments, and the preview_* browser panel; use desktop MCP "
     "(screen_info first) for visible X11 desktop/login screens; use senormcp only "
@@ -82,6 +91,9 @@ TOOL_NAMES = (
     "sqlite3",
     "shellcheck",
     "hyperfine",
+    "cargo-nextest",
+    "sccache",
+    "btop",
     "kache",
     "mold",
     "gcc",
@@ -111,6 +123,22 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "fleet_status",
+        "description": "Read-only multi-node health summary: queries self and configured [fleet] peers, ranks non-draining nodes by score, and names the recommended node for load- and drain-aware delegation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 200,
+                    "maximum": 5000,
+                    "default": 1500,
+                }
+            },
             "additionalProperties": False,
         },
     },
@@ -601,9 +629,377 @@ def _cpu_count():
         return os.cpu_count() or 0
 
 
+_ALLOWED_IPV4_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+)
+_ALLOWED_IPV6_NETWORKS = (
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+
+def is_allowed_client_ip(addr: str) -> bool:
+    if not isinstance(addr, str):
+        return False
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in network for network in _ALLOWED_IPV4_NETWORKS)
+    return any(ip in network for network in _ALLOWED_IPV6_NETWORKS)
+
+
+def load_fleet_config(path=None):
+    cfg_path = path or os.environ.get("SENORVPS_FLEET_CONFIG", "/etc/vps/fleet.json")
+    config = {
+        "name": socket.gethostname() or "unknown",
+        "slot": 0,
+        "health_port": 9108,
+        "peers": [],
+    }
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return config
+    if not isinstance(data, dict):
+        return config
+    name = data.get("name")
+    if isinstance(name, str) and name.strip():
+        config["name"] = name.strip()
+    slot = data.get("slot")
+    if isinstance(slot, int) and not isinstance(slot, bool):
+        config["slot"] = max(0, min(6, slot))
+    port = data.get("health_port")
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        config["health_port"] = port
+    peers = data.get("peers")
+    if isinstance(peers, list):
+        config["peers"] = [
+            peer.strip()
+            for peer in peers
+            if isinstance(peer, str) and peer.strip()
+        ]
+    return config
+
+
+def _load_average():
+    data = _read_text_file("/proc/loadavg", limit=256)
+    values = []
+    if data:
+        for field in data.split()[:2]:
+            try:
+                values.append(float(field))
+            except ValueError:
+                values.append(0.0)
+    while len(values) < 2:
+        values.append(0.0)
+    return values[0], values[1]
+
+
+def _read_meminfo():
+    values = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if ":" not in line:
+                    continue
+                key, rest = line.split(":", 1)
+                fields = rest.strip().split()
+                if not fields:
+                    continue
+                try:
+                    values[key] = int(fields[0])
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return values
+
+
+def _statvfs_free_gb(path, fallback=None):
+    try:
+        stats = os.statvfs(path)
+    except OSError:
+        if fallback is None:
+            return 0.0
+        try:
+            stats = os.statvfs(fallback)
+        except OSError:
+            return 0.0
+    return round((stats.f_bavail * stats.f_frsize) / (1024.0 ** 3), 2)
+
+
+def _active_runs():
+    db_path = os.environ.get("SENORVPS_T3_DB")
+    if not db_path:
+        db_path = os.path.expanduser("~/.t3/userdata/statev2.sqlite")
+    if not db_path or not os.path.isfile(db_path):
+        return 0
+    encoded = urllib.parse.quote(os.path.abspath(db_path), safe="/")
+    uri = "file:" + encoded + "?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=0.5)
+        try:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM orchestration_thread_sessions "
+                "WHERE status IN ('starting','running','waiting')"
+            ).fetchone()
+        finally:
+            connection.close()
+    except (sqlite3.Error, OSError):
+        return 0
+    if not row or not isinstance(row[0], int):
+        return 0
+    return max(0, row[0])
+
+
+def _drain_state():
+    update_dir = os.environ.get("SENORVPS_UPDATE_DIR") or "/persist/vps/update"
+    rebooting_file = (
+        os.environ.get("SENORVPS_REBOOTING_FILE") or "/run/vps-rebooting"
+    )
+    if os.path.exists(rebooting_file):
+        return True, "rebooting"
+    if os.path.exists(os.path.join(update_dir, "reboot-pending")):
+        return True, "reboot-pending"
+    if os.path.exists(os.path.join(update_dir, "t3-pending")):
+        return True, "t3-pending"
+    return False, None
+
+
+def collect_local_health(fleet_cfg=None):
+    if not isinstance(fleet_cfg, dict):
+        fleet_cfg = load_fleet_config()
+    name = fleet_cfg.get("name")
+    if not isinstance(name, str) or not name:
+        name = socket.gethostname() or "unknown"
+    slot = fleet_cfg.get("slot", 0)
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        slot = 0
+    slot = max(0, min(6, slot))
+    load1, load5 = _load_average()
+    nproc = os.cpu_count() or 1
+    meminfo = _read_meminfo()
+    mem_total_mb = round(meminfo.get("MemTotal", 0) / 1024.0, 1)
+    mem_avail_mb = round(meminfo.get("MemAvailable", 0) / 1024.0, 1)
+    swap_used_mb = round(
+        max(0, meminfo.get("SwapTotal", 0) - meminfo.get("SwapFree", 0))
+        / 1024.0,
+        1,
+    )
+    disk_persist_free_gb = _statvfs_free_gb("/persist", fallback="/")
+    disk_tmp_free_gb = _statvfs_free_gb("/tmp")
+    active_runs = _active_runs()
+    draining, drain_reason = _drain_state()
+    if draining:
+        score = 0.0
+    else:
+        cpu = max(0.0, 1.0 - load1 / max(nproc, 1))
+        mem = mem_avail_mb / max(mem_total_mb, 1.0)
+        dp = min(1.0, disk_persist_free_gb / 20.0)
+        dt = min(1.0, disk_tmp_free_gb / 2.0)
+        raw = (
+            40.0 * cpu
+            + 35.0 * mem
+            + 15.0 * dp
+            + 10.0 * dt
+            - 5.0 * min(active_runs, 6)
+        )
+        score = round(min(100.0, max(0.0, raw)), 1)
+    return {
+        "name": name,
+        "release": _read_text_file("/etc/vps/release", limit=256),
+        "arch": os.uname().machine,
+        "slot": slot,
+        "load1": load1,
+        "load5": load5,
+        "nproc": nproc,
+        "mem_total_mb": mem_total_mb,
+        "mem_avail_mb": mem_avail_mb,
+        "swap_used_mb": swap_used_mb,
+        "disk_persist_free_gb": disk_persist_free_gb,
+        "disk_tmp_free_gb": disk_tmp_free_gb,
+        "active_runs": active_runs,
+        "draining": draining,
+        "drain_reason": drain_reason,
+        "score": score,
+    }
+
+
+class _HealthRequestHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 2.0
+
+    def log_message(self, format, *args):
+        return
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self._handle_health_request
+        raise AttributeError(name)
+
+    def _respond(self, status, payload, head_only=False, extra_headers=None):
+        body = json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _handle_health_request(self):
+        head_only = self.command == "HEAD"
+        if not is_allowed_client_ip(self.client_address[0]):
+            self._respond(
+                403, {"error": "forbidden"}, head_only=head_only
+            )
+            return
+        if self.command not in ("GET", "HEAD"):
+            self._respond(
+                405,
+                {"error": "method not allowed"},
+                extra_headers={"Allow": "GET, HEAD"},
+            )
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path != "/health":
+            self._respond(404, {"error": "not found"}, head_only=head_only)
+            return
+        self._respond(200, collect_local_health(), head_only=head_only)
+
+
+class _HealthHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 32
+
+
+class _DualStackHealthHTTPServer(_HealthHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def _create_health_server(host, port):
+    if host:
+        return _HealthHTTPServer((host, port), _HealthRequestHandler)
+    if socket.has_ipv6:
+        try:
+            return _DualStackHealthHTTPServer(
+                ("::", port), _HealthRequestHandler
+            )
+        except OSError:
+            pass
+    return _HealthHTTPServer(("0.0.0.0", port), _HealthRequestHandler)
+
+
+def serve_health(host, port):
+    server = _create_health_server(host, port)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _fetch_health_json(url, timeout_s):
+    with urllib.request.urlopen(url, timeout=timeout_s) as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("health response too large")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("health response is not a JSON object")
+    name = data.get("name")
+    score = data.get("score")
+    draining = data.get("draining")
+    if not isinstance(name, str):
+        raise ValueError("health response has invalid name")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise ValueError("health response has invalid score")
+    if not math.isfinite(float(score)):
+        raise ValueError("health response has invalid score")
+    if not isinstance(draining, bool):
+        raise ValueError("health response has invalid draining")
+    return data
+
+
+def fleet_status(timeout_ms=1500):
+    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
+        timeout_ms = 1500
+    timeout_ms = max(200, min(5000, timeout_ms))
+    timeout_s = timeout_ms / 1000.0
+    fleet_cfg = load_fleet_config()
+    self_name = fleet_cfg["name"]
+    port = fleet_cfg["health_port"]
+    targets = [("self", "http://127.0.0.1:%d/health" % port)]
+    for peer in fleet_cfg["peers"]:
+        if ":" in peer:
+            url = "http://%s/health" % peer
+        else:
+            url = "http://%s:%d/health" % (peer, port)
+        targets.append((peer, url))
+    max_workers = min(8, max(1, len(targets)))
+    nodes = []
+    unreachable = []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [
+            (label, executor.submit(_fetch_health_json, url, timeout_s))
+            for label, url in targets
+        ]
+        for label, future in futures:
+            try:
+                data = future.result()
+            except Exception:
+                data = None
+            if data is None:
+                if label == "self":
+                    nodes.append(collect_local_health(fleet_cfg))
+                else:
+                    unreachable.append(label)
+            else:
+                nodes.append(data)
+    nodes.sort(key=lambda node: node["name"])
+    nodes.sort(
+        key=lambda node: (not node["draining"], float(node["score"])),
+        reverse=True,
+    )
+    recommended = None
+    for node in nodes:
+        if not node["draining"]:
+            recommended = node["name"]
+            break
+    return {
+        "self": self_name,
+        "recommended": recommended,
+        "nodes": nodes,
+        "unreachable": unreachable,
+    }
+
+
 def server_info(catalog):
     uname = os.uname()
     tools = sorted(name for name in TOOL_NAMES if shutil.which(name))
+    fleet_cfg = load_fleet_config()
+    health = collect_local_health(fleet_cfg)
     info = {
         "release": _read_text_file("/etc/vps/release", limit=256),
         "kernel": uname.release,
@@ -611,6 +1007,13 @@ def server_info(catalog):
         "nproc": _cpu_count(),
         "memory": _memory_summary(),
         "disk": _disk_summary(),
+        "disk_tmp_free_gb": health["disk_tmp_free_gb"],
+        "draining": health["draining"],
+        "drain_reason": health["drain_reason"],
+        "active_runs": health["active_runs"],
+        "score": health["score"],
+        "fleet_slot": fleet_cfg["slot"],
+        "fleet_peers": fleet_cfg["peers"],
         "tools": tools,
         "skills": sorted(catalog.by_name),
     }
@@ -628,6 +1031,16 @@ def _text_result(text, is_error=False):
 def call_tool(catalog, name, arguments):
     if name == "server_info":
         return _text_result(server_info(catalog))
+    if name == "fleet_status":
+        timeout_ms = arguments.get("timeout_ms", 1500)
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
+            return _text_result("timeout_ms must be an integer", True)
+        if timeout_ms < 200 or timeout_ms > 5000:
+            return _text_result("timeout_ms must be between 200 and 5000", True)
+        payload = fleet_status(timeout_ms)
+        return _text_result(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        )
     if name == "skill_list":
         entries = []
         for skill in sorted(catalog.skills, key=lambda item: item["name"]):
@@ -865,7 +1278,15 @@ def _json_nesting_exceeded(text, limit=512):
 def main(argv=None):
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--skills-dir", default=None)
+    parser.add_argument("--serve-health", action="store_true")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
     args = parser.parse_args(argv)
+    if args.serve_health:
+        port = args.port
+        if port is None:
+            port = load_fleet_config()["health_port"]
+        return serve_health(args.host, port)
     catalog = Catalog(_resolve_skills_dir(args.skills_dir))
 
     stdout = sys.stdout.buffer

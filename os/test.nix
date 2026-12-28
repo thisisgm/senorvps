@@ -52,8 +52,21 @@ pkgs.testers.runNixOSTest {
         server.fail("runuser -u agent -- cat /etc/shadow")
     with subtest("tools answer"):
         assert agent("echo [3,4] | jq -c 'map(.+1)'") == "[4,5]"
-        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc; do $t --version || exit 1; done")
+        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc cargo-nextest sccache btop; do $t --version || exit 1; done")
         agent("echo 'int main(){return 0;}' > m.c && gcc m.c -o m && ./m")
+    with subtest("fleet health and status"):
+        server.succeed("test -e /etc/vps/fleet.json")
+        server.wait_for_unit("vps-fleet-health.service")
+        assert server.succeed("systemctl is-active vps-fleet-health.service").strip() == "active"
+        fleet_health_check = """
+    import json, urllib.request
+    with urllib.request.urlopen("http://127.0.0.1:9108/health", timeout=3) as response:
+        assert response.status == 200, response.status
+        data = json.loads(response.read().decode("utf-8"))
+    assert data["draining"] is False, data
+    assert isinstance(data["score"], (int, float)) and data["score"] > 0, data
+    """
+        server.succeed("python3 -c " + shlex.quote(fleet_health_check))
     with subtest("senormcp and skills"):
         server.succeed("test -e /run/current-system/sw/share/senorvps/skills/senorvps-environment/SKILL.md")
         server.succeed("grep -Fq senormcp /etc/codex/config.toml")
@@ -105,6 +118,7 @@ pkgs.testers.runNixOSTest {
     assert len(skills) == 3, skills
     tools = rpc(6, "tools/list")["result"]
     assert tools["resultType"] == "complete" and tools["ttlMs"] == 300000 and tools["cacheScope"] == "public", tools
+    assert "fleet_status" in [tool["name"] for tool in tools["tools"]], tools
     resources = rpc(7, "resources/list")["result"]
     assert resources["resultType"] == "complete" and resources["ttlMs"] == 300000 and resources["cacheScope"] == "public", resources
     uri = "skill://senorvps/senorvps-environment/SKILL.md"
@@ -123,6 +137,12 @@ pkgs.testers.runNixOSTest {
     payload = json.loads(info["content"][0]["text"])
     assert "senorvps-environment" in payload["skills"], payload
     assert isinstance(payload["tools"], list), payload
+    fleet = rpc(next_id + 1, "tools/call", {"name": "fleet_status", "arguments": {}})["result"]
+    assert fleet["resultType"] == "complete", fleet
+    assert fleet.get("isError") is not True, fleet
+    fleet_payload = json.loads(fleet["content"][0]["text"])
+    assert fleet_payload["self"] == "server", fleet_payload
+    assert fleet_payload["recommended"] == "server", fleet_payload
     p.stdin.close()
     assert p.wait(timeout=10) == 0
     """

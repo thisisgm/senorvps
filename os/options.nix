@@ -52,6 +52,15 @@ in
     maintenance.provider_cache_max_gb =
       optional types.ints.positive 10
         "Maximum gigabytes of disposable provider caches, logs, and old transcripts before oldest items are trimmed.";
+    fleet.slot =
+      optional (types.ints.between 0 6) 0
+        "Stagger slot (1 to 6) to offset default backup, update, and compaction times by (slot - 1) hours across a fleet; 0 keeps defaults.";
+    fleet.peers =
+      optional (types.listOf (types.strMatching "[a-zA-Z0-9._-]+(:[0-9]{1,5})?")) [ ]
+        "Tailscale hostnames or IPs of sibling SenorVPS servers for fleet_status health checks.";
+    fleet.health_port =
+      optional types.port 9108
+        "Tailnet-only port for the read-only fleet health JSON endpoint.";
 
     release = {
       version = internal types.str "0";

@@ -30,12 +30,17 @@ stdenvNoCC.mkDerivation {
     runHook preInstallCheck
     ${pythonEnv}/bin/python3 - "$out/bin/senormcp" "$out/share/senorvps/skills" "$out/share/senorvps/senormcp.py" <<'PY'
     import hashlib
+    import http.client
+    import http.server
     import importlib.util
     import json
     import os
+    import socket
     import subprocess
     import sys
     import tempfile
+    import threading
+    import time
     import yaml
 
     server_bin = sys.argv[1]
@@ -51,6 +56,25 @@ stdenvNoCC.mkDerivation {
     senormcp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(senormcp)
     assert senormcp.yaml is not None, "PyYAML must be available to the server"
+    assert len(senormcp.SERVER_INSTRUCTIONS) < 1300, len(senormcp.SERVER_INSTRUCTIONS)
+    for allowed_addr in (
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "100.100.1.2",
+        "::ffff:100.64.0.1",
+        "fd7a:115c:a1e0::1",
+    ):
+        assert senormcp.is_allowed_client_ip(allowed_addr), allowed_addr
+    for rejected_addr in (
+        "192.168.1.5",
+        "10.0.0.5",
+        "8.8.8.8",
+        "172.17.0.2",
+        "2001:db8::1",
+        "not-an-ip",
+    ):
+        assert not senormcp.is_allowed_client_ip(rejected_addr), rejected_addr
     frontmatter_doc = """---
     name: nested-skill
     description: "quoted: value"
@@ -172,6 +196,10 @@ stdenvNoCC.mkDerivation {
         "mold",
         "tokei",
         "agent-browser",
+        "cargo-nextest",
+        "sccache",
+        "btop",
+        "fleet_status",
         "senorvps-environment",
     )
     for label, payload in (
@@ -309,14 +337,35 @@ stdenvNoCC.mkDerivation {
     assert tools_result["ttlMs"] == 300000, tools_result
     assert tools_result["cacheScope"] == "public", tools_result
     tool_names = sorted(tool["name"] for tool in tools_result["tools"])
-    assert tool_names == ["server_info", "skill_list", "skill_read"], tool_names
+    assert tool_names == [
+        "fleet_status",
+        "server_info",
+        "skill_list",
+        "skill_read",
+    ], tool_names
 
     info_reply = rpc("tools/call", {"name": "server_info", "arguments": {}})
     info_content = info_reply["result"]["content"]
     assert info_reply["result"]["resultType"] == "complete", info_reply
     assert info_reply["result"]["isError"] is False, info_reply
     info = json.loads(info_content[0]["text"])
-    for key in ("release", "kernel", "arch", "nproc", "memory", "disk", "tools", "skills"):
+    for key in (
+        "release",
+        "kernel",
+        "arch",
+        "nproc",
+        "memory",
+        "disk",
+        "disk_tmp_free_gb",
+        "draining",
+        "drain_reason",
+        "active_runs",
+        "score",
+        "fleet_slot",
+        "fleet_peers",
+        "tools",
+        "skills",
+    ):
         assert key in info, (key, info)
     assert info["skills"] == expected, info["skills"]
     assert isinstance(info["tools"], list), info["tools"]
@@ -378,6 +427,124 @@ stdenvNoCC.mkDerivation {
     proc.stdin.close()
     code = proc.wait(timeout=10)
     assert code == 0, (code, proc.stderr.read())
+
+    def free_port():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def http_request(port, method, path):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request(method, path)
+            response = connection.getresponse()
+            body = response.read()
+            return response.status, dict(response.getheaders()), body
+        finally:
+            connection.close()
+
+    health_port = free_port()
+    with tempfile.TemporaryDirectory() as health_tmp:
+        update_dir = os.path.join(health_tmp, "update")
+        os.makedirs(update_dir)
+        health_env = dict(
+            os.environ,
+            SENORVPS_FLEET_CONFIG=os.path.join(health_tmp, "fleet.json"),
+            SENORVPS_UPDATE_DIR=update_dir,
+            SENORVPS_REBOOTING_FILE=os.path.join(health_tmp, "rebooting"),
+            SENORVPS_T3_DB=os.path.join(health_tmp, "missing.sqlite"),
+        )
+        hproc = subprocess.Popen(
+            [
+                server_bin,
+                "--serve-health",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(health_port),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=health_env,
+        )
+        try:
+            deadline = time.time() + 10
+            while True:
+                try:
+                    status, _headers, body = http_request(
+                        health_port, "GET", "/health"
+                    )
+                    break
+                except (OSError, http.client.HTTPException):
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.05)
+            assert status == 200, (status, body)
+            health = json.loads(body.decode("utf-8"))
+            for key in (
+                "name",
+                "release",
+                "arch",
+                "slot",
+                "load1",
+                "load5",
+                "nproc",
+                "mem_total_mb",
+                "mem_avail_mb",
+                "swap_used_mb",
+                "disk_persist_free_gb",
+                "disk_tmp_free_gb",
+                "active_runs",
+                "draining",
+                "drain_reason",
+                "score",
+            ):
+                assert key in health, (key, health)
+            assert health["name"], health
+            assert health["nproc"] >= 1, health
+            assert health["draining"] is False, health
+            assert isinstance(health["score"], (int, float)), health
+            status, headers, head_body = http_request(
+                health_port, "HEAD", "/health"
+            )
+            assert status == 200 and head_body == b"", (status, head_body)
+            assert headers.get("Content-Type") == "application/json", headers
+            status, _headers, _body = http_request(
+                health_port, "GET", "/nope"
+            )
+            assert status == 404, status
+            status, headers, _body = http_request(
+                health_port, "POST", "/health"
+            )
+            assert status == 405, status
+            assert (
+                headers.get("Allow") or headers.get("allow")
+            ) == "GET, HEAD", headers
+            with open(
+                os.path.join(update_dir, "reboot-pending"),
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                handle.write("1")
+            status, _headers, body = http_request(
+                health_port, "GET", "/health"
+            )
+            assert status == 200, status
+            drained = json.loads(body.decode("utf-8"))
+            assert drained["draining"] is True, drained
+            assert drained["drain_reason"] == "reboot-pending", drained
+            assert drained["score"] == 0.0, drained
+        finally:
+            hproc.terminate()
+            try:
+                hproc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                hproc.kill()
+                hproc.wait(timeout=5)
+            hproc.stderr.close()
 
     with tempfile.TemporaryDirectory() as tmp:
         tskills = os.path.join(tmp, "skills")
@@ -447,6 +614,154 @@ stdenvNoCC.mkDerivation {
         assert "outside-link" in terr and "path escapes skills directory" in terr, terr
         assert "self-link" in terr and "path escapes skills directory" in terr, terr
         assert "cyclic-skill" in terr and "invalid frontmatter" in terr, terr
+
+    class MockHealthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path != "/health":
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps(self.server.payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    mock_servers = []
+
+    def start_mock_health(payload):
+        mock = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), MockHealthHandler
+        )
+        mock.daemon_threads = True
+        mock.payload = payload
+        thread = threading.Thread(target=mock.serve_forever, daemon=True)
+        thread.start()
+        mock_servers.append(mock)
+        return mock.server_address[1]
+
+    try:
+        self_port = start_mock_health(
+            {"name": "self-node", "score": 50.0, "draining": False}
+        )
+        busy_port = start_mock_health(
+            {"name": "busy-node", "score": 12.5, "draining": False}
+        )
+        idle_port = start_mock_health(
+            {"name": "idle-node", "score": 99.5, "draining": False}
+        )
+        drain_port = start_mock_health(
+            {"name": "drain-node", "score": 100.0, "draining": True}
+        )
+        unreachable_port = free_port()
+        unreachable_peer = "127.0.0.1:%d" % unreachable_port
+        peers = [
+            "127.0.0.1:%d" % busy_port,
+            "127.0.0.1:%d" % idle_port,
+            "127.0.0.1:%d" % drain_port,
+            unreachable_peer,
+        ]
+        with tempfile.TemporaryDirectory() as fleet_tmp:
+            fleet_path = os.path.join(fleet_tmp, "fleet.json")
+            with open(fleet_path, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {
+                        "name": "self-node",
+                        "slot": 2,
+                        "health_port": self_port,
+                        "peers": peers,
+                    },
+                    handle,
+                )
+            fleet_env = dict(
+                os.environ,
+                SENORVPS_FLEET_CONFIG=fleet_path,
+                SENORMCP_SKILLS_DIR=skills_dir,
+            )
+            fproc = subprocess.Popen(
+                [server_bin],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=fleet_env,
+            )
+            try:
+                fid = [0]
+
+                def frpc(method, params=None):
+                    fid[0] += 1
+                    message = {
+                        "jsonrpc": "2.0",
+                        "id": fid[0],
+                        "method": method,
+                    }
+                    if params is not None:
+                        message["params"] = params
+                    fproc.stdin.write(json.dumps(message) + "\n")
+                    fproc.stdin.flush()
+                    line = fproc.stdout.readline()
+                    if not line:
+                        raise AssertionError(
+                            "fleet server closed stdout early: "
+                            + fproc.stderr.read()
+                        )
+                    reply = json.loads(line)
+                    assert reply.get("id") == fid[0], reply
+                    return reply
+
+                frpc(
+                    "initialize",
+                    {
+                        "protocolVersion": "2026-07-28",
+                        "capabilities": {},
+                        "clientInfo": {"name": "fleet-check", "version": "1"},
+                    },
+                )
+                fleet_reply = frpc(
+                    "tools/call",
+                    {"name": "fleet_status", "arguments": {"timeout_ms": 1000}},
+                )
+                fleet_result = fleet_reply["result"]
+                assert fleet_result["resultType"] == "complete", fleet_result
+                assert fleet_result.get("isError") is not True, fleet_result
+                fleet_payload = json.loads(
+                    fleet_result["content"][0]["text"]
+                )
+                assert fleet_payload["self"] == "self-node", fleet_payload
+                assert (
+                    fleet_payload["recommended"] == "idle-node"
+                ), fleet_payload
+                node_names = [
+                    node["name"] for node in fleet_payload["nodes"]
+                ]
+                assert node_names[0] == "idle-node", node_names
+                assert node_names[-1] == "drain-node", node_names
+                assert "busy-node" in node_names, node_names
+                assert "self-node" in node_names, node_names
+                assert (
+                    unreachable_peer in fleet_payload["unreachable"]
+                ), fleet_payload
+                fproc.stdin.close()
+                fcode = fproc.wait(timeout=10)
+                assert fcode == 0, (fcode, fproc.stderr.read())
+            finally:
+                if fproc.poll() is None:
+                    fproc.kill()
+                    fproc.wait(timeout=5)
+                if not fproc.stdin.closed:
+                    fproc.stdin.close()
+                fproc.stdout.close()
+                fproc.stderr.close()
+    finally:
+        for mock in mock_servers:
+            mock.shutdown()
+            mock.server_close()
     print("senormcp install check passed")
     PY
     runHook postInstallCheck

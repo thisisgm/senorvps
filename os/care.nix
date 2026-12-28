@@ -8,6 +8,22 @@
 let
   settings = config.vps;
   inherit (config.vps) release;
+  slotOffset = if settings.fleet.slot > 1 then settings.fleet.slot - 1 else 0;
+  backupAt =
+    if slotOffset > 0 && settings.backup.at == "03:30" then
+      "0${toString (3 + slotOffset)}:30"
+    else
+      settings.backup.at;
+  updateAt =
+    if slotOffset > 0 && settings.updates.window == "04:00" then
+      "0${toString (4 + slotOffset)}:00"
+    else
+      settings.updates.window;
+  compactAt =
+    if slotOffset > 0 && settings.maintenance.t3_compact_at == "Sun 04:30" then
+      "Sun 0${toString (4 + slotOffset)}:30"
+    else
+      settings.maintenance.t3_compact_at;
   path = with pkgs; [
     coreutils
     gnugrep
@@ -344,6 +360,27 @@ let
     fi
     echo "boot: confirmed=$confirmed trial=''${trial:-none}"
     echo "health: $(vps-health 5 2>&1 || true)"
+    if [ -r /etc/vps/fleet.json ]; then
+      fleet_name=$(jq -r '.name // empty' /etc/vps/fleet.json 2>/dev/null || true)
+      fleet_slot=$(jq -r '.slot // 0' /etc/vps/fleet.json 2>/dev/null || true)
+      fleet_port=$(jq -r '.health_port // 9108' /etc/vps/fleet.json 2>/dev/null || true)
+      fleet_peers=$(jq -r '(.peers // []) | length' /etc/vps/fleet.json 2>/dev/null || true)
+      case $fleet_port in ""|*[!0-9]*) fleet_port=9108 ;; esac
+      fleet_peers=''${fleet_peers:-0}
+      fleet_summary="name=''${fleet_name:-unknown}"
+      case $fleet_slot in
+        ""|0|*[!0-9]*) ;;
+        *) fleet_summary="$fleet_summary slot=$fleet_slot" ;;
+      esac
+      fleet_summary="$fleet_summary peers=$fleet_peers"
+      fleet_health=$(curl -fsS -m 1 "http://127.0.0.1:$fleet_port/health" 2>/dev/null || true)
+      if [ -n "$fleet_health" ]; then
+        fleet_score=$(printf '%s\n' "$fleet_health" | jq -r '.score // empty' 2>/dev/null || true)
+        fleet_draining=$(printf '%s\n' "$fleet_health" | jq -r '.draining // false' 2>/dev/null || true)
+        if [ -n "$fleet_score" ]; then fleet_summary="$fleet_summary score=$fleet_score draining=$fleet_draining"; fi
+      fi
+      echo "fleet: $fleet_summary"
+    fi
     if [ -e /persist/vps/tailscale-joined ]; then
       ts_json=$(timeout 10 tailscale status --json 2>/dev/null || true)
       if [ -n "$ts_json" ]; then
@@ -894,17 +931,48 @@ in
     pkgs.restic
     pkgs.grub2
   ];
+  environment.etc."vps/fleet.json".text = builtins.toJSON {
+    name = settings.name;
+    slot = settings.fleet.slot;
+    health_port = settings.fleet.health_port;
+    peers = settings.fleet.peers;
+  };
+  systemd.services.vps-fleet-health = {
+    description = "Tailnet-only read-only fleet health endpoint";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network.target" ];
+    serviceConfig = {
+      Type = "simple";
+      User = "agent";
+      Group = "agent";
+      ExecStart = "${lib.getExe pkgs.vps.senormcp} --serve-health --port ${toString settings.fleet.health_port}";
+      Restart = "on-failure";
+      RestartSec = "5s";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = "read-only";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      CapabilityBoundingSet = "";
+      RestrictAddressFamilies = [
+        "AF_INET"
+        "AF_INET6"
+      ];
+      PrivateTmp = false;
+    };
+  };
   systemd.timers.vps-nightly = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = settings.updates.window;
+      OnCalendar = updateAt;
       Persistent = false;
     };
   };
   systemd.timers.vps-t3-maintain = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = settings.maintenance.t3_compact_at;
+      OnCalendar = compactAt;
       Persistent = false;
     };
   };
@@ -920,7 +988,7 @@ in
     initialize = true;
     checkOpts = [ "--read-data-subset=3.5%" ];
     timerConfig = {
-      OnCalendar = settings.backup.at;
+      OnCalendar = backupAt;
       Persistent = true;
     };
     passwordFile = "/persist/vps/secrets/backup-key";

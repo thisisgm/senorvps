@@ -577,6 +577,8 @@ in
         sd
         tmux
         btop
+        cargo-nextest
+        sccache
         hyperfine
         tokei
         unzip
