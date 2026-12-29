@@ -110,7 +110,7 @@ step() {
 draw_progress() {
   local elapsed=$((SECONDS - install_start)) filled=$((progress_pct * 24 / 100))
   local bar='########################------------------------'
-  printf '%s[%s] %3d%%  %-20s  %dm %02ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
+  printf '%s[%s] %3d%%  %-26s  %dm %02ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
     "$progress_label" "$((elapsed / 60))" "$((elapsed % 60))" "$2" >&"$install_stderr"
 }
 
@@ -280,6 +280,7 @@ percent = start
 last_bucket = start // 10
 last_frame = None
 activities, progress, expected_builds = {}, {}, {}
+eval_acts, active_builds = set(), set()
 stage = 0
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
@@ -287,7 +288,6 @@ def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
-    global stage
     if not line.startswith("@nix "):
         log(line)
         return
@@ -299,22 +299,30 @@ def event(line):
         fields = record.get("fields", [])
         if action == "start":
             activities[ident] = kind
-            if kind == 105:
-                stage = 2
+            description = record.get("text")
+            if record.get("parent") in eval_acts or (
+                isinstance(description, str) and description.startswith("evaluating ")
+            ):
+                eval_acts.add(ident)
+            elif kind == 105 and not eval_acts:
+                active_builds.add(ident)
         elif action == "stop":
             activity = activities.pop(ident, None)
-            if activity == 101:
+            eval_acts.discard(ident)
+            if activity == 101 and not eval_acts:
                 progress.pop(ident, None)
         elif action == "result":
-            if kind == 105 and activities.get(ident) in (101, 103, 104):
+            if kind in (101, 107):
+                log(str(fields[0]))
+            elif eval_acts:
+                return
+            elif kind == 105 and activities.get(ident) in (101, 103, 104):
                 done, total = fields[:2]
                 failed = fields[3] if len(fields) > 3 else 0
                 progress[ident] = (activities[ident], max(0, done), max(0, total), max(0, failed))
             elif kind == 106 and fields[0] == 105:
                 # Copy-path expectations are NAR bytes. Use aggregate path counts instead.
                 expected_builds[ident] = max(0, fields[1])
-            elif kind in (101, 107):
-                log(str(fields[0]))
         elif action == "msg":
             log(str(record.get("msg", "")))
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -330,29 +338,36 @@ def counts(aggregate, expected_totals=()):
     totals.extend(expected_totals)
     return done, max(totals) if totals else None, failed
 
-def redraw(finished=False):
-    global percent, last_bucket, last_frame, stage
+def update_progress(finished):
+    global percent, stage
     copied, copy_total, _ = counts(103)
     built, build_total, failed = counts(104, expected_builds.values())
-    active_builds = sum(kind == 105 for kind in activities.values())
+    active_builds.intersection_update(activities)
     if active_builds or built or failed:
-        build_total = max(build_total or 0, built + failed + active_builds)
+        build_total = max(build_total or 0, built + failed + len(active_builds))
     download = 0
     if copy_total:
-        transfer = max((min(1, done / total) for kind, done, total, _ in progress.values()
-                        if kind == 101 and total), default=0)
+        transfer = max((min(1, done / total) for ident, (kind, done, total, _) in progress.items()
+                        if kind == 101 and total and ident in activities), default=0)
         download = min(1, (copied + transfer) / copy_total)
-    download_weight = 1 if build_total == 0 else 0.4
-    fraction = download_weight * download
-    if build_total:
-        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or active_builds else 0)
-    limit = end if finished and not failed else end - 1
-    percent = max(percent, min(limit, start + int((end - start) * fraction)))
+    # A completed fetch can precede the real build plan. Reserve room until Nix exits.
+    fraction = 0.4 * download
+    if built or active_builds:
+        fraction = max(fraction, 0.4 + 0.6 * built / build_total)
+    if finished and not failed:
+        percent = end
+    else:
+        percent = max(percent, min(end - 1, start + int((end - start) * fraction)))
 
-    if built or failed or finished or (copy_total and copied >= copy_total):
+    if built or active_builds or (build_total and (failed or (copy_total and copied >= copy_total))):
         stage = 2
     elif copy_total:
         stage = max(stage, 1)
+
+def redraw(finished=False):
+    global last_bucket, last_frame
+    if not eval_acts:
+        update_progress(finished)
     heading = ("Preparing NixOS", "Downloading packages", "Building NixOS")[stage]
     seconds = elapsed + int(time.monotonic() - started)
     frame = percent, heading, seconds
@@ -365,7 +380,7 @@ def redraw(finished=False):
     last_bucket = percent // 10
     filled = percent * 24 // 100
     bar = "#" * filled + "-" * (24 - filled)
-    line = f"[{bar}] {percent:3d}%  {heading:20}  {seconds // 60}m {seconds % 60:02d}s"
+    line = f"[{bar}] {percent:3d}%  {heading:26}  {seconds // 60}m {seconds % 60:02d}s"
     terminal.write(f"\r{line}\033[K" if tty else line + "\n")
     terminal.flush()
 
@@ -2061,7 +2076,7 @@ prompt_channel_keys() {
 }
 
 setup_wizard() {
-  local key_line listed add_more agent_default
+  local key_line listed add_more agent_default advanced_hint="Enter for recommended defaults"
   echo "Prerequisite: you will need a Tailscale account (free tier works) to connect after reboot." >&2
   while :; do
     prompt_line "Server name [$name]: " "$name"
@@ -2104,7 +2119,8 @@ setup_wizard() {
     if [ "$add_more" -eq 0 ]; then break; fi
   done
   search_timezones
-  ask_bool "Configure advanced options (agent root, T3 version, updates, backups, fleet)?" false "Enter for recommended defaults"
+  if [ "$advanced_explicit" -eq 1 ]; then advanced_hint="Enter to keep current settings"; fi
+  ask_bool "Configure advanced options (agent root, T3 version, updates, backups, fleet)?" false "$advanced_hint"
   if [ "$reply_bool" = false ]; then
     prompt_channel_keys false
     return
@@ -2181,6 +2197,7 @@ main() {
   ssh_keys=()
   ssh_keys_explicit=0
   config_explicit=0
+  local advanced_explicit=0
   agent_root=0
   t3_first=
   channel=
@@ -2245,9 +2262,11 @@ main() {
   fi
   while [ $# -gt 0 ]; do
     case ${1%%=*} in
-      --name|--timezone|--ssh-key|--ssh-keys-file|--agent-root|--t3-first|--t3-version|\
-      --channel|--channel-key|--backup-to|--fleet-slot|--fleet-peer|--fleet-peers|\
-      --server-toml|--restore|--release-key|--flake|--pub)
+      --agent-root|--t3-first|--t3-version|--channel|--channel-key|--release-key|\
+      --backup-to|--fleet-slot|--fleet-peer|--fleet-peers)
+        advanced_explicit=1
+        config_explicit=1 ;;
+      --name|--timezone|--ssh-key|--ssh-keys-file|--server-toml|--restore|--flake|--pub)
         config_explicit=1 ;;
     esac
     case $1 in
