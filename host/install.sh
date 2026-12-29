@@ -264,7 +264,7 @@ run_nix_build() {
     "$nix_bin" --print-build-logs "$@"
     return
   fi
-  python3 - "$install_stderr" "$((SECONDS - install_start))" "$progress_pct" "$end" "$progress_label" \
+  python3 - "$install_stderr" "$((SECONDS - install_start))" "$progress_pct" "$end" \
     "$nix_bin" --log-format internal-json "$@" <<'PYTHON'
 import json
 import os
@@ -276,20 +276,21 @@ import time
 
 terminal = os.fdopen(int(sys.argv[1]), "w", closefd=False)
 elapsed, start, end = map(int, sys.argv[2:5])
-label = sys.argv[5]
 tty = terminal.isatty()
 started = time.monotonic()
 percent = start
 last_bucket = start // 10
-activities, packages, progress, expected = {}, {}, {}, {}
+last_frame = None
+activities, progress, expected = {}, {}, {}
 copied_paths = 0
+build_started = False
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
-    global copied_paths
+    global copied_paths, build_started
     if not line.startswith("@nix "):
         log(line)
         return
@@ -302,13 +303,9 @@ def event(line):
         if action == "start":
             activities[ident] = kind
             if kind == 105:
-                name = os.path.basename(fields[0]).partition("-")[2]
-                if name.endswith(".drv"):
-                    name = name[:-4]
-                packages[ident] = re.sub(r"[^a-zA-Z0-9._+-]", "", name)[:28]
+                build_started = True
         elif action == "stop":
             activity = activities.pop(ident, None)
-            packages.pop(ident, None)
             if activity == 101:
                 progress.pop(ident, None)
             if activity == 100:
@@ -337,11 +334,12 @@ def counts(aggregate, activity, fallback=0):
     return done, max(totals) if totals else None, failed
 
 def redraw(finished=False):
-    global percent, last_bucket
+    global percent, last_bucket, last_frame
     copied, copy_total, _ = counts(103, 100, copied_paths)
     built, build_total, failed = counts(104, 105)
-    if packages or built or failed:
-        build_total = max(build_total or 0, built + failed + len(packages))
+    active_builds = sum(kind == 105 for kind in activities.values())
+    if active_builds or built or failed:
+        build_total = max(build_total or 0, built + failed + active_builds)
     download = 0
     if copy_total:
         transfer = max((min(1, done / total) for kind, done, total, _ in progress.values()
@@ -350,32 +348,39 @@ def redraw(finished=False):
     download_weight = 1 if build_total == 0 else 0.4
     fraction = download_weight * download
     if build_total:
-        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or packages else 0)
+        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or active_builds else 0)
     limit = end if finished and not failed else end - 1
     percent = max(percent, min(limit, start + int((end - start) * fraction)))
 
-    if tty or percent // 10 != last_bucket:
-        last_bucket = percent // 10
-        package = next(reversed(packages.values()), "") if tty else ""
-        heading = "Building " + package if package else label
-        seconds = elapsed + int(time.monotonic() - started)
-        filled = percent * 24 // 100
-        bar = "#" * filled + "-" * (24 - filled)
-        print(f"[{bar}] {percent:3d}%  {heading}  {seconds // 60}m {seconds % 60}s",
-              file=terminal, end="" if tty else "\n", flush=False)
-        terminal.flush()
-
-def tick(finished=False):
+    if copy_total and copied < copy_total and not (build_started or built or failed):
+        heading = "Downloading packages"
+    elif build_started or copy_total or build_total or finished:
+        heading = "Building NixOS"
+    else:
+        heading = "Preparing NixOS"
+    seconds = elapsed + int(time.monotonic() - started)
+    frame = percent, heading, seconds
     if tty:
-        terminal.write("\r\033[K")
-    redraw(finished)
+        if frame == last_frame:
+            return
+    elif percent // 10 == last_bucket:
+        return
+    last_frame = frame
+    last_bucket = percent // 10
+    filled = percent * 24 // 100
+    bar = "#" * filled + "-" * (24 - filled)
+    line = f"[{bar}] {percent:3d}%  {heading:20}  {seconds // 60}m {seconds % 60:02d}s"
+    terminal.write(f"\r{line}\033[K" if tty else line + "\n")
+    terminal.flush()
 
-with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
+with subprocess.Popen(sys.argv[5:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
     fd = nix.stderr.fileno()
     pending = b""
-    next_tick = time.monotonic()
+    next_tick = started
+    if tty:
+        redraw()
     while True:
-        ready, _, _ = select.select([fd], [], [], max(0, min(1, next_tick - time.monotonic())))
+        ready, _, _ = select.select([fd], [], [], max(0, next_tick - time.monotonic()))
         if ready:
             chunk = os.read(fd, 65536)
             if not chunk:
@@ -383,13 +388,15 @@ with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 event(line.decode("utf-8", errors="replace"))
-        if time.monotonic() >= next_tick:
-            tick()
-            next_tick = time.monotonic() + 1
+        now = time.monotonic()
+        if tty or now >= next_tick:
+            redraw()
+        if now >= next_tick:
+            next_tick = started + int(now - started) + 1
     if pending:
         event(pending.decode("utf-8", errors="replace"))
     status = nix.wait()
-    tick(status == 0)
+    redraw(status == 0)
 sys.exit(status if status >= 0 else 128 - status)
 PYTHON
 }
@@ -1339,7 +1346,7 @@ P
   toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
   if [ "$toml_sha" != "@TOML_SHA256@" ]; then
     step "build system with custom or restored server.toml"
-    progress 65 "Build NixOS"
+    progress 65 "Preparing NixOS"
     ensure_nix_build_users
     local rebuilt rc=0
     rebuilt=$(

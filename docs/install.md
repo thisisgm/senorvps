@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh |
 
 The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, the first T3 Code version, the update channel, backups, or fleet settings. Enter `clear` at the T3 Code version prompt to install the latest version.
 
-Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
+Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `off` or `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
 
 At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
 

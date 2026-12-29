@@ -262,7 +262,7 @@ run_nix_build() {
     "$nix_bin" --print-build-logs "$@"
     return
   fi
-  python3 - "$install_stderr" "$((SECONDS - install_start))" "$progress_pct" "$end" "$progress_label" \
+  python3 - "$install_stderr" "$((SECONDS - install_start))" "$progress_pct" "$end" \
     "$nix_bin" --log-format internal-json "$@" <<'PYTHON'
 import json
 import os
@@ -274,20 +274,21 @@ import time
 
 terminal = os.fdopen(int(sys.argv[1]), "w", closefd=False)
 elapsed, start, end = map(int, sys.argv[2:5])
-label = sys.argv[5]
 tty = terminal.isatty()
 started = time.monotonic()
 percent = start
 last_bucket = start // 10
-activities, packages, progress, expected = {}, {}, {}, {}
+last_frame = None
+activities, progress, expected = {}, {}, {}
 copied_paths = 0
+build_started = False
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
-    global copied_paths
+    global copied_paths, build_started
     if not line.startswith("@nix "):
         log(line)
         return
@@ -300,13 +301,9 @@ def event(line):
         if action == "start":
             activities[ident] = kind
             if kind == 105:
-                name = os.path.basename(fields[0]).partition("-")[2]
-                if name.endswith(".drv"):
-                    name = name[:-4]
-                packages[ident] = re.sub(r"[^a-zA-Z0-9._+-]", "", name)[:28]
+                build_started = True
         elif action == "stop":
             activity = activities.pop(ident, None)
-            packages.pop(ident, None)
             if activity == 101:
                 progress.pop(ident, None)
             if activity == 100:
@@ -335,11 +332,12 @@ def counts(aggregate, activity, fallback=0):
     return done, max(totals) if totals else None, failed
 
 def redraw(finished=False):
-    global percent, last_bucket
+    global percent, last_bucket, last_frame
     copied, copy_total, _ = counts(103, 100, copied_paths)
     built, build_total, failed = counts(104, 105)
-    if packages or built or failed:
-        build_total = max(build_total or 0, built + failed + len(packages))
+    active_builds = sum(kind == 105 for kind in activities.values())
+    if active_builds or built or failed:
+        build_total = max(build_total or 0, built + failed + active_builds)
     download = 0
     if copy_total:
         transfer = max((min(1, done / total) for kind, done, total, _ in progress.values()
@@ -348,32 +346,39 @@ def redraw(finished=False):
     download_weight = 1 if build_total == 0 else 0.4
     fraction = download_weight * download
     if build_total:
-        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or packages else 0)
+        fraction = max(fraction, 0.4 + 0.6 * built / build_total if built or active_builds else 0)
     limit = end if finished and not failed else end - 1
     percent = max(percent, min(limit, start + int((end - start) * fraction)))
 
-    if tty or percent // 10 != last_bucket:
-        last_bucket = percent // 10
-        package = next(reversed(packages.values()), "") if tty else ""
-        heading = "Building " + package if package else label
-        seconds = elapsed + int(time.monotonic() - started)
-        filled = percent * 24 // 100
-        bar = "#" * filled + "-" * (24 - filled)
-        print(f"[{bar}] {percent:3d}%  {heading}  {seconds // 60}m {seconds % 60}s",
-              file=terminal, end="" if tty else "\n", flush=False)
-        terminal.flush()
-
-def tick(finished=False):
+    if copy_total and copied < copy_total and not (build_started or built or failed):
+        heading = "Downloading packages"
+    elif build_started or copy_total or build_total or finished:
+        heading = "Building NixOS"
+    else:
+        heading = "Preparing NixOS"
+    seconds = elapsed + int(time.monotonic() - started)
+    frame = percent, heading, seconds
     if tty:
-        terminal.write("\r\033[K")
-    redraw(finished)
+        if frame == last_frame:
+            return
+    elif percent // 10 == last_bucket:
+        return
+    last_frame = frame
+    last_bucket = percent // 10
+    filled = percent * 24 // 100
+    bar = "#" * filled + "-" * (24 - filled)
+    line = f"[{bar}] {percent:3d}%  {heading:20}  {seconds // 60}m {seconds % 60:02d}s"
+    terminal.write(f"\r{line}\033[K" if tty else line + "\n")
+    terminal.flush()
 
-with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
+with subprocess.Popen(sys.argv[5:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE) as nix:
     fd = nix.stderr.fileno()
     pending = b""
-    next_tick = time.monotonic()
+    next_tick = started
+    if tty:
+        redraw()
     while True:
-        ready, _, _ = select.select([fd], [], [], max(0, min(1, next_tick - time.monotonic())))
+        ready, _, _ = select.select([fd], [], [], max(0, next_tick - time.monotonic()))
         if ready:
             chunk = os.read(fd, 65536)
             if not chunk:
@@ -381,13 +386,15 @@ with subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stderr=subprocess.
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 event(line.decode("utf-8", errors="replace"))
-        if time.monotonic() >= next_tick:
-            tick()
-            next_tick = time.monotonic() + 1
+        now = time.monotonic()
+        if tty or now >= next_tick:
+            redraw()
+        if now >= next_tick:
+            next_tick = started + int(now - started) + 1
     if pending:
         event(pending.decode("utf-8", errors="replace"))
     status = nix.wait()
-    tick(status == 0)
+    redraw(status == 0)
 sys.exit(status if status >= 0 else 128 - status)
 PYTHON
 }
@@ -482,12 +489,15 @@ prompt_line() {
 }
 
 ask_bool() {
-  local label=$1 default=$2 suffix answer
-  if [ "$default" = true ]; then suffix='[Y/n]'; else suffix='[y/N]'; fi
+  local label=$1 default=$2 suffix
+  if [ "$default" = true ]; then
+    suffix='[Y/n] (default: yes)'
+  else
+    suffix='[y/N] (default: no)'
+  fi
   while :; do
-    prompt_line "$label $suffix " ""
-    answer=${reply:-$default}
-    case $answer in
+    prompt_line "$label $suffix: " "$default"
+    case $reply in
       y|Y|yes|YES|true|TRUE|1)
         reply_bool=true
         return 0
@@ -727,7 +737,7 @@ search_timezones() {
 
   if [ ! -d /usr/share/zoneinfo ]; then
     while :; do
-      prompt_line "Timezone [$timezone] (Enter to keep, or enter Region/City or UTC): " ""
+      prompt_line "Timezone [$timezone] (Enter to keep default, or enter Region/City or UTC): " ""
       entry=$(normalize_timezone "$reply")
       case $entry in
         '') return ;;
@@ -749,7 +759,7 @@ search_timezones() {
 
   while :; do
     if [ -z "$region" ]; then
-      prompt_line "Timezone [$timezone] (Enter to keep, search city/region, or 'list'): " ""
+      prompt_line "Timezone [$timezone] (Enter to keep default, type city/region to search, or 'list'): " ""
     else
       prompt_line "$region city (Enter to list, type 'all' to show every zone, or 'back'): " ""
     fi
@@ -1556,7 +1566,7 @@ build_system() {
     trusted_keys="${cache#*$'\n'} $trusted_keys"
     cache_opts+=(--option fallback true)
   fi
-  progress 18 "Build NixOS"
+  progress 18 "Preparing NixOS"
   ensure_nix_build_users
   out=$(
     NIX_CONFIG="" \
@@ -2008,10 +2018,15 @@ direct_install() {
 prompt_channel_keys() {
   local advanced=$1
   [ -n "$channel" ] || return 0
+  if [ "$channel" = "$default_channel" ]; then
+    channel_key=${channel_key:-$default_channel_key}
+    release_key=${release_key:-$default_release_key}
+    return 0
+  fi
   if [ "$advanced" = true ] || [ -z "$channel_key" ]; then
     while :; do
       if [ -n "$channel_key" ]; then
-        prompt_line "Cache public key (Enter to keep current): " "$channel_key"
+        prompt_line "Cache public key [${channel_key:0:24}...] (Enter to keep): " "$channel_key"
       else
         prompt_line "Cache public key: " ""
       fi
@@ -2022,15 +2037,17 @@ prompt_channel_keys() {
       echo "A cache public key is required when a channel is set." >&2
     done
   fi
-  if [ -z "$pub" ] && [ -z "$dry_run" ] &&
-    { [ "$advanced" = true ] || [ -z "$release_key" ]; }; then
+  if [ -z "$pub" ] &&
+    { [ "$advanced" = true ] || { [ -z "$dry_run" ] && [ -z "$release_key" ]; }; }; then
     while :; do
       if [ -n "$release_key" ]; then
-        prompt_line "Minisign release public key (required, Enter to keep current): " "$release_key"
+        prompt_line "Minisign release public key [${release_key:0:24}...] (Enter to keep): " "$release_key"
+      elif [ -n "$dry_run" ]; then
+        prompt_line "Minisign release public key [none] (optional for dry run): " ""
       else
         prompt_line "Minisign release public key (required): " ""
       fi
-      if valid_token "$reply"; then
+      if { [ -n "$dry_run" ] && [ -z "$reply" ]; } || valid_token "$reply"; then
         release_key=$reply
         break
       fi
@@ -2087,13 +2104,14 @@ setup_wizard() {
     prompt_channel_keys false
     return
   fi
+  echo "Advanced options (press Enter on any prompt to keep the recommended default):" >&2
   search_timezones
   agent_default=false
   if [ "$agent_root" -eq 1 ]; then agent_default=true; fi
   ask_bool "Allow the agent user sudo as root?" "$agent_default"
   if [ "$reply_bool" = true ]; then agent_root=1; else agent_root=0; fi
   while :; do
-    prompt_line "Initial T3 Code version [${t3_first:-latest}] (clear for latest): " "$t3_first"
+    prompt_line "Initial T3 Code version [${t3_first:-latest}] (Enter for recommended default, or pin e.g. 0.1.17; 'clear' for latest): " "$t3_first"
     if [ "$reply" = clear ]; then reply=; fi
     if [[ $reply =~ $t3_re ]]; then
       t3_first=$reply
@@ -2102,16 +2120,12 @@ setup_wizard() {
     echo "Invalid version. Use a version like 0.1.17 or enter clear for latest." >&2
   done
   while :; do
-    prompt_line "Update channel URL [${channel:-off}] (clear to turn off): " "$channel"
-    if [ "$reply" = clear ]; then reply=; fi
+    prompt_line "Update channel URL [${channel:-off}] (Enter for recommended default, 'off' or 'clear' to disable): " "$channel"
+    case $reply in off|clear) reply= ;; esac
     if validate_channel "$reply"; then
-      if [ "$reply" != "$channel" ]; then
+      if [ -z "$reply" ] || [ "$reply" != "$channel" ]; then
         channel_key=
         release_key=
-        if [ "$reply" = "$default_channel" ] && [ -z "$pub" ]; then
-          channel_key=$default_channel_key
-          release_key=$default_release_key
-        fi
       fi
       channel=$reply
       break
@@ -2120,8 +2134,8 @@ setup_wizard() {
   done
   prompt_channel_keys true
   while :; do
-    prompt_line "Backup target [${backup_to:-off}] (clear to turn off): " "$backup_to"
-    if [ "$reply" = clear ]; then reply=; fi
+    prompt_line "Backup target [${backup_to:-off}] (Enter for default, 'off' or 'clear' to disable): " "$backup_to"
+    case $reply in off|clear) reply= ;; esac
     if [[ $reply =~ $backup_credentials_re ]]; then
       echo "Enter the repository without a password or query string. Put credentials in /persist/vps/secrets/backup.env." >&2
       continue
@@ -2133,7 +2147,7 @@ setup_wizard() {
     echo "Invalid backup target. Use a single repository URL or path without spaces." >&2
   done
   while :; do
-    prompt_line "Fleet slot (0..6) [$fleet_slot]: " "$fleet_slot"
+    prompt_line "Fleet slot 0..6 [$fleet_slot] (0 = standalone default, Enter to keep): " "$fleet_slot"
     if [[ $reply =~ ^[0-6]$ ]]; then
       fleet_slot=$reply
       break
@@ -2146,8 +2160,8 @@ setup_wizard() {
   fi
   if [ "$fleet_slot" -gt 0 ] || [ -n "$fleet_peers_csv" ] || [ "$reply_bool" = true ]; then
     while :; do
-      prompt_line "Fleet peers [${fleet_peers_csv:-none}] (comma-separated, clear to remove all): " "$fleet_peers_csv"
-      if [ "$reply" = clear ]; then reply=; fi
+      prompt_line "Fleet peers [${fleet_peers_csv:-none}] (comma-separated, Enter to keep, 'off' or 'clear' to remove all): " "$fleet_peers_csv"
+      case $reply in off|clear) reply= ;; esac
       fleet_peers_csv=$reply
       if parse_peers "$fleet_peers_csv" 2>/dev/null; then
         break
