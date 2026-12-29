@@ -36,11 +36,11 @@ apt-get update && apt-get install -y curl
 curl -fsSL https://raw.githubusercontent.com/thisisgm/senorvps/main/install.sh | bash
 ```
 
-The wizard has three main prompts for the server name, admin SSH public keys, and confirmation after it prints the config. Open the optional advanced settings to change the time zone, agent root access, the first T3 Code version, the update channel, backups, or fleet settings. Enter `clear` at the T3 Code version prompt to install the latest version.
+The wizard asks for a server name, admin SSH public keys, a time zone, and confirmation after it prints the config. Open the optional advanced settings to change agent root access, the first T3 Code version, the update channel, backups, or fleet settings. Enter `clear` at the T3 Code version prompt to install the latest version.
 
 Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `off` or `clear` at the update channel prompt in advanced options. The installer builds the host-specific configuration from the project's flake, using the configured cache and the official NixOS cache for prebuilt packages. It uses the existing network configuration to prepare the trial boot.
 
-At the advanced time zone prompt, press Enter to keep the detected zone, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
+At the time zone prompt, press Enter to keep the displayed default, enter an IANA name such as `America/Santo_Domingo`, or search by city name such as `Santo Domingo`. Type `list` or `?` to browse by region. The `--timezone` flag takes the exact IANA name.
 
 Direct and packed installs show an ASCII progress bar from 0% to 100% with elapsed time. Redirected output uses milestone lines. Use `-v` or `--verbose` to stream command output with a milestone line at each step. Once installation starts, a failure report includes the current step, host details, the private log path, and a link to open a GitHub issue. Quiet mode also prints up to 100 lines from the redacted log. Interactive Tailscale sign-in links appear on the terminal and are redacted in the saved log and failure report.
 

@@ -2099,13 +2099,13 @@ setup_wizard() {
     append_key "$key_line"
     if [ "$add_more" -eq 0 ]; then break; fi
   done
-  ask_bool "Configure advanced options (timezone, agent root, T3 version, updates, backups, fleet)?" false
+  search_timezones
+  ask_bool "Configure advanced options (agent root, T3 version, updates, backups, fleet)?" false
   if [ "$reply_bool" = false ]; then
     prompt_channel_keys false
     return
   fi
   echo "Advanced options (press Enter on any prompt to keep the recommended default):" >&2
-  search_timezones
   agent_default=false
   if [ "$agent_root" -eq 1 ]; then agent_default=true; fi
   ask_bool "Allow the agent user sudo as root?" "$agent_default"
