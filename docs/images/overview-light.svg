@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
   <title id="title">SeñorVPS overview</title>
-  <desc id="desc">One-command NixOS for T3 Code with zero public inbound ports, lower agent overhead, faster tools, signed updates, automatic recovery, and fleet management.</desc>
+  <desc id="desc">One-command NixOS for T3 Code with zero public TCP ports, lower agent overhead, faster tools, signed updates, automatic recovery, and fleet management.</desc>
   <style>
     text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #09090b; }
     .mono, .mono text { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -11,13 +11,13 @@
     .rule { fill: none; stroke: #e4e4e7; stroke-width: 1; }
     .surface { fill: #fafafa; }
     .pill { font-size: 15px; font-weight: 500; letter-spacing: .08em; }
-    .kicker { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
-    .footer { font-size: 16px; }
+    .kicker { font-size: 17px; font-weight: 600; letter-spacing: .04em; }
+    .footer { font-size: 18px; }
     .headline { font-size: 46px; font-weight: 600; letter-spacing: -.032em; }
     .headline-secondary { font-weight: 500; }
-    .cell-title { font-size: 24px; font-weight: 600; letter-spacing: -.022em; }
-    .body { font-size: 17.5px; }
-    .code { font-size: 15.5px; font-weight: 400; }
+    .cell-title { font-size: 26px; font-weight: 600; letter-spacing: -.022em; }
+    .body { font-size: 20px; }
+    .code { font-size: 18.5px; font-weight: 400; }
   </style>
   <defs>
     <radialGradient id="ambient" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(920 0 0 440 1344 -54)">
@@ -51,57 +51,60 @@
       <path transform="translate(400.2 0)" d="M0 87.5L4.9 77.7C10 81.4 16.8 83.6 23.4 83.6C31.1 83.6 34.1 81.1 34.1 77.6C34.1 66.9 1.2 74.4 1.2 53.5C1.2 43.7 9.3 36 25 36C31.9 36 39 37.7 44.3 41L39.9 50.8C34.9 47.9 29.7 46.4 24.9 46.4C17.2 46.4 14.3 49.3 14.3 52.9C14.3 63.5 47.2 56.2 47.2 76.7C47.2 86.3 38.9 94 23.3 94C14.6 94 5.4 91.4 0 87.5Z"/>
     </g>
   </g>
-  <rect class="rule surface" x="1193.5" y="59.5" width="330" height="38" rx="19"/>
-  <text class="mono pill secondary" x="1358.5" y="84" text-anchor="middle">ONE-COMMAND NIXOS FOR T3 CODE</text>
+  <rect class="rule surface" x="1189.5" y="59.5" width="334" height="38" rx="19"/>
+  <text class="mono pill secondary" x="1356.5" y="84" text-anchor="middle">ONE-COMMAND NIXOS FOR T3 CODE</text>
 
-  <text class="headline" x="76" y="189">Turn any Ubuntu or Debian VPS into a</text>
+  <text class="headline" x="76" y="182">Turn a fresh Ubuntu or Debian VPS into a</text>
   <text class="headline headline-secondary secondary" x="76" y="241">fast, locked-down, self-healing NixOS agent host.</text>
   <path class="rule" d="M76 285.5H1524 M76 547.5H1524 M559.5 286V808 M1041.5 286V808"/>
 
   <g transform="translate(76 0)">
     <text class="mono kicker accent" y="333">01 / NETWORK</text>
-    <text class="cell-title" y="372">Zero public inbound ports</text>
-    <text class="body secondary" y="409">SSH and HTTPS run over <tspan class="strong">Tailscale only</tspan> after setup.
-      <tspan x="0" dy="26.25">Outbound T3 Connect works out of the box.</tspan>
+    <text class="cell-title" y="372">Zero public TCP ports</text>
+    <text class="body secondary" y="409">SSH and HTTPS run over <tspan class="strong">Tailscale only</tspan>
+      <tspan x="0" dy="28">after setup. Outbound T3 Connect</tspan>
+      <tspan x="0" dy="28">works out of the box.</tspan>
     </text>
   </g>
   <g transform="translate(594 0)">
     <text class="mono kicker accent" y="333">02 / AGENT EFFICIENCY</text>
     <text class="cell-title" y="372">60% fewer shell calls</text>
-    <text class="body secondary" y="409"><tspan class="strong">~40% fewer net tokens</tspan> vs t3OS via built-in
-      <tspan x="0" dy="26.25"><tspan class="mono code strong">senormcp</tspan> and skills, with standard Linux paths</tspan>
-      <tspan x="0" dy="26.25">in the agent namespace.</tspan>
+    <text class="body secondary" y="409"><tspan class="strong">~40% fewer net tokens</tspan> vs t3OS via
+      <tspan x="0" dy="28">built-in <tspan class="mono code strong">senormcp</tspan> and skills, with standard</tspan>
+      <tspan x="0" dy="28">Linux paths in the agent namespace.</tspan>
     </text>
   </g>
   <g transform="translate(1076 0)">
     <text class="mono kicker accent" y="333">03 / CLI SPEED</text>
-    <text class="cell-title" y="372">Up to 30x faster tools</text>
-    <text class="body secondary" y="409">Blood drop-ins (<tspan class="mono code strong">diff</tspan> 30.5x, <tspan class="mono code strong">wc</tspan> 24.6x, <tspan class="mono code strong">sort</tspan> 7.8x,
-      <tspan x="0" dy="26.25"><tspan class="mono code strong">jq</tspan> 2.6x, <tspan class="mono code strong">fd</tspan> 2.5x) plus 2.4x faster <tspan class="mono code strong">git status</tspan>.</tspan>
+    <text class="cell-title" y="372">Up to 30.5x faster tools</text>
+    <text class="body secondary" y="409">Blood drop-ins (<tspan class="mono code strong">diff</tspan> 30.5x, <tspan class="mono code strong">wc</tspan> 24.6x,
+      <tspan x="0" dy="28"><tspan class="mono code strong">sort</tspan> 7.8x, <tspan class="mono code strong">jq</tspan> 2.6x, <tspan class="mono code strong">fd</tspan> 2.5x) plus</tspan>
+      <tspan x="0" dy="28">2.4x faster <tspan class="mono code strong">git status</tspan>.</tspan>
     </text>
   </g>
 
   <g transform="translate(76 0)">
-    <text class="mono kicker accent" y="594">04 / 24/7 UPDATES</text>
+    <text class="mono kicker accent" y="594">04 / DAILY UPDATES</text>
     <text class="cell-title" y="633">Signed binaries &amp; rollback</text>
-    <text class="body secondary" y="670">Zero local builds. Restarts wait for active T3 runs,
-      <tspan x="0" dy="26.25">and failed updates or boots <tspan class="strong">roll back automatically</tspan>.</tspan>
+    <text class="body secondary" y="670">Prebuilt signed packages. Restarts wait
+      <tspan x="0" dy="28">for idle or deadline, and failed system trials</tspan>
+      <tspan x="0" dy="28"><tspan class="strong">roll back automatically</tspan>.</tspan>
     </text>
   </g>
   <g transform="translate(594 0)">
     <text class="mono kicker accent" y="594">05 / RELIABILITY</text>
     <text class="cell-title" y="633">Self-healing ops &amp; alerts</text>
     <text class="body secondary" y="670"><tspan class="mono code strong">zswap</tspan>, <tspan class="mono code strong">systemd-oomd</tspan>, Nix GC, weekly T3
-      <tspan x="0" dy="26.25">maintenance, and <tspan class="strong">live MCP alerts</tspan> when OOM</tspan>
-      <tspan x="0" dy="26.25">kills or crashes happen.</tspan>
+      <tspan x="0" dy="28">maintenance, and <tspan class="strong">live MCP alerts</tspan> when</tspan>
+      <tspan x="0" dy="28">OOM kills or crashes happen.</tspan>
     </text>
   </g>
   <g transform="translate(1076 0)">
     <text class="mono kicker accent" y="594">06 / SCALE</text>
     <text class="cell-title" y="633">Secrets &amp; multi-VPS fleet</text>
-    <text class="body secondary" y="670">Built-in <tspan class="mono code strong">secretspec</tspan> for T3 masked secrets, plus
-      <tspan x="0" dy="26.25"><tspan class="mono code strong">[fleet]</tspan> staggered updates and live <tspan class="mono code strong">fleet_status</tspan></tspan>
-      <tspan x="0" dy="26.25">load scoring.</tspan>
+    <text class="body secondary" y="670">Built-in <tspan class="mono code strong">secretspec</tspan> for T3 masked
+      <tspan x="0" dy="28">secrets, plus <tspan class="mono code strong">[fleet]</tspan> staggered updates</tspan>
+      <tspan x="0" dy="28">and live <tspan class="mono code strong">fleet_status</tspan> load scoring.</tspan>
     </text>
   </g>
 

@@ -1,25 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
   <title id="title">SeñorVPS system architecture</title>
-  <desc id="desc">Tailscale provides HTTPS and SSH ingress. T3 Code, its sessions, and senormcp run inside the agent mount namespace above the declared NixOS host. Host integrations cover idle checks, incident alerts, and fleet health.</desc>
+  <desc id="desc">Tailscale HTTPS proxies to T3 Code, and Tailscale SSH connects to the host. There are zero public TCP ports, and outbound T3 Connect works. T3 Code, its sessions, and senormcp run inside the agent mount namespace above the declared NixOS host. Host integrations cover idle checks, incident alerts, and fleet health.</desc>
   <style>
     text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #fafafa; }
     .mono, .mono text { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
     .secondary { fill: #a1a1aa; }
-    .muted { fill: #71717a; }
+    .muted { fill: #8e8e98; }
     .accent { fill: #60a5fa; }
     .strong { fill: #e4e4e7; font-weight: 500; }
     .rule { fill: none; stroke: #27272a; stroke-width: 1; }
     .surface { fill: #111114; }
     .pill { font-size: 15px; font-weight: 500; letter-spacing: .08em; }
-    .kicker { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
-    .footer { font-size: 16px; }
+    .kicker { font-size: 17px; font-weight: 600; letter-spacing: .04em; }
+    .footer { font-size: 18px; }
     .ingress-title { font-size: 46px; font-weight: 600; letter-spacing: -.032em; }
     .section-title { font-size: 24px; font-weight: 600; letter-spacing: -.022em; }
     .service-title { font-size: 28px; font-weight: 600; letter-spacing: -.022em; }
     .item-title { font-size: 19px; font-weight: 600; letter-spacing: -.015em; }
     .body { font-size: 18px; }
-    .small { font-size: 16px; }
-    .connector { fill: none; stroke: #60a5fa; stroke-width: 1; }
+    .small { font-size: 18px; }
+    .connector { fill: none; stroke: #60a5fa; stroke-width: 2; }
     .arrow { fill: #60a5fa; }
   </style>
   <defs>
@@ -60,30 +60,31 @@
       <path transform="translate(400.2 0)" d="M0 87.5L4.9 77.7C10 81.4 16.8 83.6 23.4 83.6C31.1 83.6 34.1 81.1 34.1 77.6C34.1 66.9 1.2 74.4 1.2 53.5C1.2 43.7 9.3 36 25 36C31.9 36 39 37.7 44.3 41L39.9 50.8C34.9 47.9 29.7 46.4 24.9 46.4C17.2 46.4 14.3 49.3 14.3 52.9C14.3 63.5 47.2 56.2 47.2 76.7C47.2 86.3 38.9 94 23.3 94C14.6 94 5.4 91.4 0 87.5Z"/>
     </g>
   </g>
-  <rect class="rule surface" x="1305.5" y="59.5" width="218" height="38" rx="19"/>
-  <text class="mono pill secondary" x="1414.5" y="84" text-anchor="middle">SYSTEM ARCHITECTURE</text>
+  <rect class="rule surface" x="1291.5" y="59.5" width="232" height="38" rx="19"/>
+  <text class="mono pill secondary" x="1407.5" y="84" text-anchor="middle">SYSTEM ARCHITECTURE</text>
 
   <rect class="rule" x="398.5" y="144.5" width="1125" height="648"/>
   <text class="section-title" x="425" y="181">SeñorVPS Server</text>
 
   <g aria-label="Tailscale ingress">
-    <text class="mono kicker accent" x="76" y="310">01 / INGRESS</text>
-    <text class="ingress-title" x="76" y="363">You</text>
-    <text class="body secondary" x="76" y="391">Desktop, web, or phone</text>
-    <path class="connector" d="M76 421.5H410"/>
-    <path class="arrow" d="M416 421.5l-8-4v8z"/>
-    <text class="mono small strong" x="76" y="454">Tailscale HTTPS :443 / SSH :22</text>
-    <text class="body secondary" x="76" y="480">0 public TCP ports</text>
-    <text class="small secondary" x="76" y="506">(outbound T3 Connect works too)</text>
+    <text class="mono kicker accent" x="76" y="282">01 / INGRESS</text>
+    <text class="ingress-title" x="76" y="334">You</text>
+    <text class="body secondary" x="76" y="369">Desktop, web, or phone</text>
+    <text class="mono small strong" x="76" y="402">Tailscale HTTPS :443</text>
+    <path class="connector" d="M76 416.5H392"/>
+    <path class="arrow" d="M398 416.5l-8-4v8z"/>
+    <text class="mono small strong" x="76" y="450">SSH :22 to host</text>
+    <text class="small secondary" x="76" y="478">0 public TCP ports</text>
+    <text class="small secondary" x="76" y="506">Outbound T3 Connect works</text>
   </g>
 
   <g aria-label="Agent mount namespace">
-    <rect class="rule surface" x="425.5" y="203.5" width="1072" height="306" stroke-dasharray="5 5"/>
+    <rect class="surface" x="425.5" y="203.5" width="1072" height="306" stroke="#52525b" stroke-width="1.25" stroke-dasharray="7 5"/>
     <text class="mono kicker accent" x="451" y="233">02 / AGENT MOUNT NAMESPACE · user@1000</text>
     <text class="mono small secondary" x="1472" y="233" text-anchor="end">Non-root by default</text>
     <path class="rule" d="M451 251.5H1472 M451 343.5H1472 M961.5 252V343"/>
 
-    <text class="item-title" x="451" y="278">Agent filesystem mounts</text>
+    <text class="item-title" x="451" y="278">Agent sessions &amp; mounts</text>
     <text class="mono small strong" x="451" y="302" xml:space="preserve">/usr  /opt  /srv  /var/www</text>
     <text class="body secondary" x="451" y="327">Ubuntu-table apt · Rootless Podman · Chrome</text>
 
@@ -96,53 +97,52 @@
     <text class="mono small secondary" x="514" y="376">spawns sessions</text>
 
     <text class="service-title" x="451" y="423">T3 Code</text>
-    <text class="mono small strong" x="451" y="447">127.0.0.1:3773 · MemoryLow=512M</text>
-    <text class="body secondary" x="451" y="475">systemd-oomd avoid · masked <tspan class="mono small strong">request_secret</tspan></text>
+    <text class="mono small strong" x="451" y="454">127.0.0.1:3773 · MemoryLow=512M</text>
+    <text class="body secondary" x="451" y="482">systemd-oomd avoid · masked <tspan class="mono small strong">request_secret</tspan></text>
 
-    <text class="mono small secondary" x="895" y="400" text-anchor="middle">MCP (stdio)</text>
-    <path class="connector" d="M779 416.5H1004"/>
-    <path class="arrow" d="M1010 416.5l-8-4v8z"/>
+    <text class="mono small secondary" x="774" y="400" text-anchor="middle">MCP (stdio)</text>
+    <path class="connector" d="M590 416.5H952"/>
+    <path class="arrow" d="M958 416.5l-8-4v8z"/>
 
-    <text class="mono service-title" x="1040" y="423">senormcp</text>
-    <text class="body secondary" x="1040" y="447">Skills · <tspan class="mono small strong">server_info</tspan> · <tspan class="mono small strong">fleet_status</tspan></text>
-    <text class="body secondary" x="1040" y="475">Live OOM, disk, and crash alerts</text>
+    <text class="mono service-title" x="988" y="423">senormcp</text>
+    <text class="body secondary" x="988" y="454">Skills · <tspan class="mono small strong">server_info</tspan> · <tspan class="mono small strong">fleet_status</tspan></text>
+    <text class="body secondary" x="988" y="482">Live OOM, disk, and crash alerts</text>
   </g>
 
   <g aria-label="Host and namespace connections">
-    <path class="connector" d="M452.5 601V522 M1041.5 601V522 M1298.5 597V522"/>
-    <path class="arrow" d="M452.5 517l-4 8h8z M1041.5 517l-4 8h8z M1298.5 517l-4 8h8z M1298.5 602l-4-8h8z"/>
+    <path class="connector" d="M451.5 610V522 M799.5 610V522 M1147.5 605V522"/>
+    <path class="arrow" d="M451.5 517l-4 8h8z M799.5 517l-4 8h8z M1147.5 517l-4 8h8z M1147.5 610l-4-8h8z"/>
 
     <text class="item-title" x="474" y="554">Idle check</text>
     <text class="small secondary" x="474" y="579">Defer until idle or deadline</text>
-    <text class="item-title" x="1063" y="554">Live alerts</text>
-    <text class="small secondary" x="1063" y="579"><tspan class="mono strong">oom_kill</tspan>, failed units, disk</text>
-    <text class="item-title" x="1320" y="554">Peer health</text>
-    <text class="mono small secondary" x="1320" y="579">fleet_status :9108</text>
+    <text class="item-title" x="822" y="554">Live alerts</text>
+    <text class="small secondary" x="822" y="579"><tspan class="mono strong">oom_kill</tspan>, failed user units, disk</text>
+    <text class="item-title" x="1170" y="554">Peer health</text>
+    <text class="mono small secondary" x="1170" y="579">local + peers :9108</text>
   </g>
 
   <g aria-label="Declared NixOS host">
-    <path class="rule" d="M399 617.5H1523 M451 696.5H1472 M791.5 697V792 M1131.5 697V792"/>
+    <path class="rule" d="M399 617.5H1523 M425 696.5H1498 M773.5 697V792 M1148.5 697V792"/>
     <text class="mono kicker accent" x="425" y="648">03 / DECLARED NIXOS HOST</text>
     <text class="mono small secondary" x="1498" y="648" text-anchor="end">flake.nix + server.toml · x86_64 &amp; ARM64</text>
     <text class="body secondary" x="425" y="678" xml:space="preserve">Immutable OS + <tspan class="mono small strong">/persist</tspan>  ·  Read-only <tspan class="mono small strong">/nix/store</tspan>  ·  Host services keep their own <tspan class="mono small strong">/usr</tspan></text>
 
-    <text class="item-title" x="451" y="726">Signed updates &amp; rollback</text>
-    <text class="small secondary" x="451" y="749">Default signed binary channel (opt-out)
-      <tspan x="451" dy="22">SSH health + GRUB fallback</tspan>
+    <text class="item-title" x="425" y="726">Signed updates &amp; rollback</text>
+    <text class="small secondary" x="425" y="753">Signed binary channel (opt-out)
+      <tspan x="425" dy="26">SSH health + GRUB fallback</tspan>
     </text>
-    <text class="item-title" x="815" y="726">Memory &amp; disk</text>
-    <text class="small secondary" x="815" y="749">zswap + swap · systemd-oomd
-      <tspan x="815" dy="22">Nix GC · T3 compaction · cache cap</tspan>
+    <text class="item-title" x="799" y="726">Memory &amp; disk</text>
+    <text class="small secondary" x="799" y="753">zswap + swap · systemd-oomd
+      <tspan x="799" dy="26">Nix GC · T3 compaction · cache cap</tspan>
     </text>
-    <text class="item-title" x="1155" y="726">Backups &amp; fleet</text>
-    <text class="small secondary" x="1155" y="749">Optional encrypted restic
-      <tspan x="1155" dy="22">Slots 1 to 6 · tailnet :9108</tspan>
+    <text class="item-title" x="1174" y="726">Backups &amp; fleet</text>
+    <text class="small secondary" x="1174" y="753">Optional encrypted restic
+      <tspan x="1174" dy="26">Slots 1 to 6 · tailnet :9108</tspan>
     </text>
   </g>
 
-  <path class="rule" d="M76 808.5H1524"/>
   <g class="mono footer">
-    <text class="strong" x="76" y="848">github.com/thisisgm/senorvps</text>
-    <text class="muted" x="1524" y="848" text-anchor="end" xml:space="preserve">MIT  /  x86_64 &amp; ARM64  /  Linux 7.4</text>
+    <text class="strong" x="76" y="840">github.com/thisisgm/senorvps</text>
+    <text class="muted" x="1524" y="840" text-anchor="end" xml:space="preserve">MIT  /  x86_64 &amp; ARM64  /  Linux 7.4</text>
   </g>
 </svg>

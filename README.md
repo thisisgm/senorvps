@@ -42,7 +42,7 @@ The wizard asks for a server name, admin SSH keys, and confirmation. Fresh direc
 
 ## What you get
 
-- **No public TCP ports.** SSH and T3 Code HTTPS work only over Tailscale. Agents run without root by default.
+- **No public TCP ports.** SSH and T3 Code HTTPS work only over Tailscale. Outbound connections, including T3 Connect, stay open. Agents run without root by default.
 - **Automatic memory and disk management.** `zswap`, a dynamic swapfile, `systemd-oomd` with `MemoryLow=512M` for T3 Code, Nix GC, T3 SQLite compaction, and cache and log cleanup.
 - **Ordinary Linux for agents.** Isolated `/usr`, `/opt`, `/srv`, and `/var/www`, Ubuntu-table `apt`, rootless Podman, headless Chrome, Playwright, and virtual screens.
 - **Faster CLI tools.** Blood `diff` (30.5x), `wc` (24.6x), `sort` (7.8x), `jq` (2.6x), and `fd` (2.5x) ran faster than t3OS 0.0.8 in tests. The system also includes static `cc-front` and optional PGO GCC.
