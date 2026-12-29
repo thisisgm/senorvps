@@ -178,9 +178,8 @@ jobs:
           artifact="$RUNNER_TEMP/daily-update"
           branch=chore/daily-update
           subject="chore: update flake and upstream tools"
-          current_head=$(git rev-parse HEAD)
 
-          apply_update() {
+          commit_update() {
             cp -- "$artifact/flake.lock" flake.lock
             cp -- "$artifact/os/pkgs/newest.json" os/pkgs/newest.json
             local changes
@@ -192,6 +191,8 @@ jobs:
                 *) printf 'Unexpected patch path: %s\n' "$path" >&2; return 1 ;;
               esac
             done <<< "$changes"
+            git add -- flake.lock os/pkgs/newest.json
+            git commit --file "$RUNNER_TEMP/commit-message"
           }
 
           find_update_pr() {
@@ -199,36 +200,44 @@ jobs:
               --jq '[.[] | select(.isCrossRepository == false)][0].number // empty'
           }
 
-          apply_update
+          close_stale_update() {
+            local pr status
+            pr=$(find_update_pr)
+            if [ -n "$pr" ]; then
+              gh pr close "$pr" --comment "Superseded by daily updates on main."
+            fi
+            if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then
+              git push origin --delete "$branch"
+            else
+              status=$?
+              [ "$status" -eq 2 ] || return "$status"
+            fi
+          }
+
+          if cmp -s -- flake.lock "$artifact/flake.lock" &&
+             cmp -s -- os/pkgs/newest.json "$artifact/os/pkgs/newest.json"; then
+            echo "main already contains these updates"
+            close_stale_update
+            exit 0
+          fi
+
+          current_head=$(git rev-parse HEAD)
           git config user.name "GM"
           git config user.email "gianmarcomorales@icloud.com"
           { printf '%s\n\n' "$subject"; cat "$artifact/summary.md"; } > "$RUNNER_TEMP/commit-message"
-          if [ "$current_head" != "$BASE_SHA" ]; then
-            git restore -- flake.lock os/pkgs/newest.json
+          if [ "$current_head" = "$BASE_SHA" ]; then
+            commit_update
+            if git push origin HEAD:refs/heads/main; then
+              close_stale_update
+              exit 0
+            fi
+            git switch -C "$branch"
+          else
             if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "$BASE_SHA"
             fi
             git switch -C "$branch" "$BASE_SHA"
-            apply_update
-          fi
-          git add -- flake.lock os/pkgs/newest.json
-          git commit --file "$RUNNER_TEMP/commit-message"
-
-          if [ "$current_head" = "$BASE_SHA" ]; then
-            if git push origin HEAD:refs/heads/main; then
-              pr=$(find_update_pr)
-              if [ -n "$pr" ]; then
-                gh pr close "$pr" --comment "Superseded by direct daily update on main."
-              fi
-              if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then
-                git push origin --delete "$branch"
-              else
-                status=$?
-                [ "$status" -eq 2 ] || exit "$status"
-              fi
-              exit 0
-            fi
-            git switch -C "$branch"
+            commit_update
           fi
 
           git push --force origin "HEAD:refs/heads/$branch"

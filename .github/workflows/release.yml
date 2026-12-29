@@ -55,8 +55,8 @@ env:
   R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
   BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel == true }}
   URGENT: ${{ inputs.urgent == true }}
-  KERNEL: ${{ inputs.kernel || 'latest' }}
-  TUNED_GCC: ${{ inputs.tuned_gcc == true }}
+  KERNEL: ${{ inputs.kernel || vars.RELEASE_KERNEL || 'latest' }}
+  TUNED_GCC: ${{ (github.event_name == 'schedule' && vars.RELEASE_TUNED_GCC == 'true') || inputs.tuned_gcc == true }}
   DRY_RUN: ${{ inputs.dry_run == true }}
   RELEASE_VERSION: ${{ inputs.version || '' }}
 
@@ -215,12 +215,17 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$LATEST_VERSION" -gt 0 ]; then
             tag="refs/tags/r$LATEST_VERSION"
-            git fetch --no-tags --depth=1 origin "$tag:$tag" || true
-            if git show-ref --verify --quiet "$tag" &&
-               git diff --quiet "$tag" HEAD -- flake.nix flake.lock server.toml os host/restore.sh; then
-              printf 'No release-relevant changes since r%s.\n' "$LATEST_VERSION"
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              exit 0
+            if git ls-remote --exit-code --tags origin "$tag"; then
+              git fetch --no-tags --depth=1 origin "$tag:$tag" || exit 1
+              if git diff --quiet "$tag" HEAD -- flake.nix flake.lock server.toml os host/restore.sh; then
+                printf 'No release-relevant changes since r%s.\n' "$LATEST_VERSION"
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                [ "$?" -eq 1 ] || exit 1
+              fi
+            else
+              [ "$?" -eq 2 ] || exit 1
             fi
           fi
           echo "should_release=true" >> "$GITHUB_OUTPUT"
@@ -320,6 +325,8 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           channel="$STATE_DIR/pub/channel"
           remote="s3://$R2_BUCKET"
@@ -481,17 +488,27 @@ jobs:
         run: |
           rel="$STATE_DIR/rel"
           tag="r$RELEASE_VERSION"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "GitHub Release $tag already exists"
-            exit 0
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+              echo "Tag $tag points to a different commit" >&2
+              exit 1
+            fi
           fi
-          if git show-ref --verify --quiet "refs/tags/$tag" &&
-             [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]; then
-            echo "Tag $tag points to a different commit" >&2
+          if release=$(gh release view "$tag" --json isDraft,tagName); then
+            if jq -e --arg tag "$tag" '.isDraft == false and .tagName == $tag' <<< "$release" >/dev/null; then
+              echo "GitHub Release $tag already exists"
+              exit 0
+            fi
+            if jq -e --arg tag "$tag" '.isDraft == true and .tagName == $tag' <<< "$release" >/dev/null; then
+              echo "GitHub Release $tag is a draft" >&2
+            else
+              echo "GitHub Release lookup for $tag returned an unexpected tag or invalid draft status" >&2
+            fi
             exit 1
           fi
 
-          channel=https://releases.thisisgm.com
+          channel=${CHANNEL_URL%/}
           manifest="$RELEASE_VERSION.json"
           notes="$rel/release-notes.md"
           {

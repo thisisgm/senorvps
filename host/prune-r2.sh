@@ -11,6 +11,8 @@ for command in aws python3; do
 done
 
 export AWS_PAGER=
+export AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}"
+export AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}"
 exec python3 - "$@" <<'PY'
 import json
 import os
@@ -19,15 +21,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 
-CACHE_KEY = re.compile(r"(?:[0-9a-df-np-sv-z]{32}\.narinfo|nar/[^/\s]+)")
+NARINFO_KEY = re.compile(r"[0-9a-df-np-sv-z]{32}\.narinfo")
+NAR_KEY = re.compile(r"nar/[^/\s]+")
+NARINFO_URL = re.compile(rf"URL:[ \t]+({NAR_KEY.pattern})")
 GC_KEY = re.compile(r"gc/([1-9][0-9]*)\.keys")
-MISSING_OBJECT = re.compile(
-    r"(?:fatal error: )?An error occurred \((?:404|NoSuchKey)\) "
-    r"when calling the (?:HeadObject|GetObject) operation:"
-)
 
 
 def positive_int(name, value):
@@ -51,21 +52,35 @@ def aws_output(response):
     return response.stdout
 
 
-def load_keep_set(bucket, min_keep, current_version):
-    keep = set()
-    for version in range(min_keep, current_version + 1):
-        key = f"gc/{version}.keys"
+def download_text(bucket, key):
+    try:
         result = aws("s3", "cp", f"s3://{bucket}/{key}", "-", "--only-show-errors")
-        if result.returncode and MISSING_OBJECT.match(result.stderr.decode(errors="replace")):
-            print(f"skipping R2 prune: missing {key} for keep window {min_keep}..{current_version}")
-            return None
-        lines = aws_output(result).decode("utf-8").split("\n")
+        return aws_output(result).decode("utf-8")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"could not read {key}: {error}") from error
+
+
+def load_keep_set(bucket, manifests):
+    keep = set()
+    for key in manifests:
+        lines = download_text(bucket, key).split("\n")
         if lines[-1] == "":
             lines.pop()
-        if not lines or any(not CACHE_KEY.fullmatch(line) for line in lines):
+        if not lines or any(
+            not (NARINFO_KEY.fullmatch(line) or NAR_KEY.fullmatch(line)) for line in lines
+        ):
             raise ValueError(f"empty or invalid cache key manifest: {key}")
         keep.update(lines)
-    return dict.fromkeys(sorted(keep))
+    return keep
+
+
+def narinfo_target(bucket, key):
+    lines = download_text(bucket, key).split("\n")
+    urls = [line for line in lines if line.startswith("URL:")]
+    match = NARINFO_URL.fullmatch(urls[0]) if len(urls) == 1 else None
+    if match is None:
+        raise ValueError(f"expected exactly one valid URL line in {key}")
+    return match[1]
 
 
 def list_objects(bucket):
@@ -126,39 +141,65 @@ def main():
         return
 
     min_keep = current_version - keep_releases + 1
-    keep = load_keep_set(bucket, min_keep, current_version)
-    if keep is None:
-        return
+    objects = list(list_objects(bucket))
+    bucket_keys = {obj["Key"] for obj in objects}
+    manifests = [f"gc/{version}.keys" for version in range(min_keep, current_version + 1)]
+    for key in manifests:
+        if key not in bucket_keys:
+            print(f"skipping R2 prune: missing {key} for keep window {min_keep}..{current_version}")
+            return
+    keep = load_keep_set(bucket, manifests)
     if len(keep) < min_keep_keys:
         raise ValueError(f"keep set has {len(keep)} keys, fewer than MIN_KEEP_KEYS={min_keep_keys}")
 
-    cache_keys = []
+    narinfo_keys = []
+    nar_candidates = []
+    surviving_narinfos = []
     gc_keys = []
     kept = grace = 0
-    for obj in list_objects(bucket):
+    for obj in objects:
         key = obj["Key"]
+        is_narinfo = NARINFO_KEY.fullmatch(key) is not None
         gc = GC_KEY.fullmatch(key)
-        if CACHE_KEY.fullmatch(key) and key not in keep:
-            candidates = cache_keys
+        if key in keep:
+            candidates = None
+        elif is_narinfo:
+            candidates = narinfo_keys
+        elif NAR_KEY.fullmatch(key):
+            candidates = nar_candidates
         elif gc and int(gc[1]) < min_keep:
             candidates = gc_keys
         else:
+            candidates = None
+
+        if candidates is None:
             kept += 1
-            continue
-        stamp = obj["LastModified"]
-        modified = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
-        if modified.utcoffset() is None:
-            raise ValueError(f"missing timezone for object {key!r}")
-        if modified.timestamp() >= cutoff:
-            grace += 1
         else:
-            candidates.append(key)
+            stamp = obj["LastModified"]
+            modified = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+            if modified.utcoffset() is None:
+                raise ValueError(f"missing timezone for object {key!r}")
+            if modified.timestamp() < cutoff:
+                candidates.append(key)
+                continue
+            grace += 1
+        if is_narinfo:
+            surviving_narinfos.append(key)
+
+    # Immutable uploads may have kept an older narinfo with a different URL.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        keep.update(pool.map(lambda key: narinfo_target(bucket, key), surviving_narinfos))
+    nar_keys = [key for key in nar_candidates if key not in keep]
+    kept += len(nar_candidates) - len(nar_keys)
 
     if dry_run == "0":
-        delete_objects(bucket, cache_keys)
+        # A narinfo deletion failure must stop pruning before any NARs are removed.
+        delete_objects(bucket, narinfo_keys)
+        delete_objects(bucket, nar_keys)
         delete_objects(bucket, gc_keys)
+    cache_count = len(narinfo_keys) + len(nar_keys)
     label = "would prune" if dry_run == "1" else "pruned"
-    print(f"R2 prune: {label} {len(cache_keys)} cache objects and {len(gc_keys)} old GC manifests. "
+    print(f"R2 prune: {label} {cache_count} cache objects and {len(gc_keys)} old GC manifests. "
           f"Kept {kept} objects and skipped {grace} within the grace period")
 
 
