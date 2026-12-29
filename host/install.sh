@@ -112,7 +112,7 @@ step() {
 draw_progress() {
   local elapsed=$((SECONDS - install_start)) filled=$((progress_pct * 24 / 100))
   local bar='########################------------------------'
-  printf '%s[%s] %3d%%  %s  %dm %ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
+  printf '%s[%s] %3d%%  %-20s  %dm %02ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
     "$progress_label" "$((elapsed / 60))" "$((elapsed % 60))" "$2" >&"$install_stderr"
 }
 
@@ -125,7 +125,7 @@ progress() {
   if [ "$verbose" -eq 1 ]; then
     if [ "$previous_label" != "$progress_label" ]; then draw_progress "" $'\n'; fi
   elif [ -t "$install_stderr" ]; then
-    draw_progress $'\r\033[K' ""
+    draw_progress $'\r' $'\033[K'
     progress_visible=1
   elif [ "$previous_label" != "$progress_label" ] || [ "$previous_bucket" -ne "$((progress_pct / 10))" ]; then
     draw_progress "" $'\n'
@@ -151,7 +151,7 @@ start_heartbeat() {
       while :; do
         sleep 1 &
         wait "$!"
-        draw_progress $'\r\033[K' ""
+        draw_progress $'\r' $'\033[K'
       done
     ) >/dev/null 2>&1 &
     heartbeat_pid=$!
@@ -281,16 +281,15 @@ started = time.monotonic()
 percent = start
 last_bucket = start // 10
 last_frame = None
-activities, progress, expected = {}, {}, {}
-copied_paths = 0
-build_started = False
+activities, progress, expected_builds = {}, {}, {}
+stage = 0
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
-    global copied_paths, build_started
+    global stage
     if not line.startswith("@nix "):
         log(line)
         return
@@ -303,19 +302,19 @@ def event(line):
         if action == "start":
             activities[ident] = kind
             if kind == 105:
-                build_started = True
+                stage = 2
         elif action == "stop":
             activity = activities.pop(ident, None)
             if activity == 101:
                 progress.pop(ident, None)
-            if activity == 100:
-                copied_paths += 1
         elif action == "result":
             if kind == 105 and activities.get(ident) in (101, 103, 104):
-                done, total, _, failed = fields[:4]
+                done, total = fields[:2]
+                failed = fields[3] if len(fields) > 3 else 0
                 progress[ident] = (activities[ident], max(0, done), max(0, total), max(0, failed))
-            elif kind == 106 and fields[0] in (100, 105):
-                expected[ident, fields[0]] = max(0, fields[1])
+            elif kind == 106 and fields[0] == 105:
+                # Copy-path expectations are NAR bytes. Use aggregate path counts instead.
+                expected_builds[ident] = max(0, fields[1])
             elif kind in (101, 107):
                 log(str(fields[0]))
         elif action == "msg":
@@ -323,20 +322,20 @@ def event(line):
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         log("Could not decode a Nix log event")
 
-def counts(aggregate, activity, fallback=0):
+def counts(aggregate, expected_totals=()):
     entries = [(done, total, failed) for kind, done, total, failed in progress.values()
                if kind == aggregate]
     # Build activity stops can include failures. Count successes from progress events.
-    done = max((entry[0] for entry in entries), default=fallback)
+    done = max((entry[0] for entry in entries), default=0)
     failed = max((entry[2] for entry in entries), default=0)
     totals = [entry[1] for entry in entries]
-    totals.extend(total for (_, kind), total in expected.items() if kind == activity)
+    totals.extend(expected_totals)
     return done, max(totals) if totals else None, failed
 
 def redraw(finished=False):
-    global percent, last_bucket, last_frame
-    copied, copy_total, _ = counts(103, 100, copied_paths)
-    built, build_total, failed = counts(104, 105)
+    global percent, last_bucket, last_frame, stage
+    copied, copy_total, _ = counts(103)
+    built, build_total, failed = counts(104, expected_builds.values())
     active_builds = sum(kind == 105 for kind in activities.values())
     if active_builds or built or failed:
         build_total = max(build_total or 0, built + failed + active_builds)
@@ -352,12 +351,11 @@ def redraw(finished=False):
     limit = end if finished and not failed else end - 1
     percent = max(percent, min(limit, start + int((end - start) * fraction)))
 
-    if copy_total and copied < copy_total and not (build_started or built or failed):
-        heading = "Downloading packages"
-    elif build_started or copy_total or build_total or finished:
-        heading = "Building NixOS"
-    else:
-        heading = "Preparing NixOS"
+    if built or failed or finished or (copy_total and copied >= copy_total):
+        stage = 2
+    elif copy_total:
+        stage = max(stage, 1)
+    heading = ("Preparing NixOS", "Downloading packages", "Building NixOS")[stage]
     seconds = elapsed + int(time.monotonic() - started)
     frame = percent, heading, seconds
     if tty:
@@ -1345,10 +1343,11 @@ P
   backup_configured=${config##*$'\n'}
   toml_sha=$(sha256sum /nixos/vps/server.toml | cut -d' ' -f1)
   if [ "$toml_sha" != "@TOML_SHA256@" ]; then
+    local build_label="Preparing NixOS" rebuilt rc=0
     step "build system with custom or restored server.toml"
-    progress 65 "Preparing NixOS"
+    if [ "$verbose" -eq 1 ]; then build_label="Building NixOS"; fi
+    progress 65 "$build_label"
     ensure_nix_build_users
-    local rebuilt rc=0
     rebuilt=$(
       NIX_CONFIG="" \
       NIX_REMOTE=local \

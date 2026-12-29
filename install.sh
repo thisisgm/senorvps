@@ -110,7 +110,7 @@ step() {
 draw_progress() {
   local elapsed=$((SECONDS - install_start)) filled=$((progress_pct * 24 / 100))
   local bar='########################------------------------'
-  printf '%s[%s] %3d%%  %s  %dm %ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
+  printf '%s[%s] %3d%%  %-20s  %dm %02ds%s' "$1" "${bar:24-filled:24}" "$progress_pct" \
     "$progress_label" "$((elapsed / 60))" "$((elapsed % 60))" "$2" >&"$install_stderr"
 }
 
@@ -123,7 +123,7 @@ progress() {
   if [ "$verbose" -eq 1 ]; then
     if [ "$previous_label" != "$progress_label" ]; then draw_progress "" $'\n'; fi
   elif [ -t "$install_stderr" ]; then
-    draw_progress $'\r\033[K' ""
+    draw_progress $'\r' $'\033[K'
     progress_visible=1
   elif [ "$previous_label" != "$progress_label" ] || [ "$previous_bucket" -ne "$((progress_pct / 10))" ]; then
     draw_progress "" $'\n'
@@ -149,7 +149,7 @@ start_heartbeat() {
       while :; do
         sleep 1 &
         wait "$!"
-        draw_progress $'\r\033[K' ""
+        draw_progress $'\r' $'\033[K'
       done
     ) >/dev/null 2>&1 &
     heartbeat_pid=$!
@@ -279,16 +279,15 @@ started = time.monotonic()
 percent = start
 last_bucket = start // 10
 last_frame = None
-activities, progress, expected = {}, {}, {}
-copied_paths = 0
-build_started = False
+activities, progress, expected_builds = {}, {}, {}
+stage = 0
 ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 def log(message):
     print(ansi.sub("", message), file=sys.stderr, flush=True)
 
 def event(line):
-    global copied_paths, build_started
+    global stage
     if not line.startswith("@nix "):
         log(line)
         return
@@ -301,19 +300,19 @@ def event(line):
         if action == "start":
             activities[ident] = kind
             if kind == 105:
-                build_started = True
+                stage = 2
         elif action == "stop":
             activity = activities.pop(ident, None)
             if activity == 101:
                 progress.pop(ident, None)
-            if activity == 100:
-                copied_paths += 1
         elif action == "result":
             if kind == 105 and activities.get(ident) in (101, 103, 104):
-                done, total, _, failed = fields[:4]
+                done, total = fields[:2]
+                failed = fields[3] if len(fields) > 3 else 0
                 progress[ident] = (activities[ident], max(0, done), max(0, total), max(0, failed))
-            elif kind == 106 and fields[0] in (100, 105):
-                expected[ident, fields[0]] = max(0, fields[1])
+            elif kind == 106 and fields[0] == 105:
+                # Copy-path expectations are NAR bytes. Use aggregate path counts instead.
+                expected_builds[ident] = max(0, fields[1])
             elif kind in (101, 107):
                 log(str(fields[0]))
         elif action == "msg":
@@ -321,20 +320,20 @@ def event(line):
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         log("Could not decode a Nix log event")
 
-def counts(aggregate, activity, fallback=0):
+def counts(aggregate, expected_totals=()):
     entries = [(done, total, failed) for kind, done, total, failed in progress.values()
                if kind == aggregate]
     # Build activity stops can include failures. Count successes from progress events.
-    done = max((entry[0] for entry in entries), default=fallback)
+    done = max((entry[0] for entry in entries), default=0)
     failed = max((entry[2] for entry in entries), default=0)
     totals = [entry[1] for entry in entries]
-    totals.extend(total for (_, kind), total in expected.items() if kind == activity)
+    totals.extend(expected_totals)
     return done, max(totals) if totals else None, failed
 
 def redraw(finished=False):
-    global percent, last_bucket, last_frame
-    copied, copy_total, _ = counts(103, 100, copied_paths)
-    built, build_total, failed = counts(104, 105)
+    global percent, last_bucket, last_frame, stage
+    copied, copy_total, _ = counts(103)
+    built, build_total, failed = counts(104, expected_builds.values())
     active_builds = sum(kind == 105 for kind in activities.values())
     if active_builds or built or failed:
         build_total = max(build_total or 0, built + failed + active_builds)
@@ -350,12 +349,11 @@ def redraw(finished=False):
     limit = end if finished and not failed else end - 1
     percent = max(percent, min(limit, start + int((end - start) * fraction)))
 
-    if copy_total and copied < copy_total and not (build_started or built or failed):
-        heading = "Downloading packages"
-    elif build_started or copy_total or build_total or finished:
-        heading = "Building NixOS"
-    else:
-        heading = "Preparing NixOS"
+    if built or failed or finished or (copy_total and copied >= copy_total):
+        stage = 2
+    elif copy_total:
+        stage = max(stage, 1)
+    heading = ("Preparing NixOS", "Downloading packages", "Building NixOS")[stage]
     seconds = elapsed + int(time.monotonic() - started)
     frame = percent, heading, seconds
     if tty:
@@ -491,9 +489,9 @@ prompt_line() {
 ask_bool() {
   local label=$1 default=$2 suffix
   if [ "$default" = true ]; then
-    suffix='[Y/n] (default: yes)'
+    suffix="[Y/n] (${3:-default: yes})"
   else
-    suffix='[y/N] (default: no)'
+    suffix="[y/N] (${3:-default: no})"
   fi
   while :; do
     prompt_line "$label $suffix: " "$default"
@@ -1557,6 +1555,7 @@ ensure_nix_build_users() {
 
 build_system() {
   local cfg=$1 end_pct=$2 out rc=0 cache
+  local build_label="Preparing NixOS"
   local substituters=https://cache.nixos.org
   local trusted_keys='cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY='
   local cache_opts=()
@@ -1566,7 +1565,8 @@ build_system() {
     trusted_keys="${cache#*$'\n'} $trusted_keys"
     cache_opts+=(--option fallback true)
   fi
-  progress 18 "Preparing NixOS"
+  if [ "$verbose" -eq 1 ]; then build_label="Building NixOS"; fi
+  progress 18 "$build_label"
   ensure_nix_build_users
   out=$(
     NIX_CONFIG="" \
@@ -2016,7 +2016,7 @@ direct_install() {
 }
 
 prompt_channel_keys() {
-  local advanced=$1
+  local advanced=$1 preview
   [ -n "$channel" ] || return 0
   if [ "$channel" = "$default_channel" ]; then
     channel_key=${channel_key:-$default_channel_key}
@@ -2026,7 +2026,9 @@ prompt_channel_keys() {
   if [ "$advanced" = true ] || [ -z "$channel_key" ]; then
     while :; do
       if [ -n "$channel_key" ]; then
-        prompt_line "Cache public key [${channel_key:0:24}...] (Enter to keep): " "$channel_key"
+        preview=${channel_key:0:24}
+        if [ "${#channel_key}" -gt 24 ]; then preview+=...; fi
+        prompt_line "Cache public key [$preview] (Enter to keep): " "$channel_key"
       else
         prompt_line "Cache public key: " ""
       fi
@@ -2041,7 +2043,9 @@ prompt_channel_keys() {
     { [ "$advanced" = true ] || { [ -z "$dry_run" ] && [ -z "$release_key" ]; }; }; then
     while :; do
       if [ -n "$release_key" ]; then
-        prompt_line "Minisign release public key [${release_key:0:24}...] (Enter to keep): " "$release_key"
+        preview=${release_key:0:24}
+        if [ "${#release_key}" -gt 24 ]; then preview+=...; fi
+        prompt_line "Minisign release public key [$preview] (Enter to keep): " "$release_key"
       elif [ -n "$dry_run" ]; then
         prompt_line "Minisign release public key [none] (optional for dry run): " ""
       else
@@ -2100,18 +2104,18 @@ setup_wizard() {
     if [ "$add_more" -eq 0 ]; then break; fi
   done
   search_timezones
-  ask_bool "Configure advanced options (agent root, T3 version, updates, backups, fleet)?" false
+  ask_bool "Configure advanced options (agent root, T3 version, updates, backups, fleet)?" false "Enter for recommended defaults"
   if [ "$reply_bool" = false ]; then
     prompt_channel_keys false
     return
   fi
-  echo "Advanced options (press Enter on any prompt to keep the recommended default):" >&2
+  echo "Advanced options:" >&2
   agent_default=false
   if [ "$agent_root" -eq 1 ]; then agent_default=true; fi
-  ask_bool "Allow the agent user sudo as root?" "$agent_default"
+  ask_bool "Allow the agent user sudo as root?" "$agent_default" "Enter to keep"
   if [ "$reply_bool" = true ]; then agent_root=1; else agent_root=0; fi
   while :; do
-    prompt_line "Initial T3 Code version [${t3_first:-latest}] (Enter for recommended default, or pin e.g. 0.1.17; 'clear' for latest): " "$t3_first"
+    prompt_line "Initial T3 Code version [${t3_first:-latest}] (Enter to keep, or pin e.g. 0.1.17; 'clear' for latest): " "$t3_first"
     if [ "$reply" = clear ]; then reply=; fi
     if [[ $reply =~ $t3_re ]]; then
       t3_first=$reply
@@ -2120,7 +2124,7 @@ setup_wizard() {
     echo "Invalid version. Use a version like 0.1.17 or enter clear for latest." >&2
   done
   while :; do
-    prompt_line "Update channel URL [${channel:-off}] (Enter for recommended default, 'off' or 'clear' to disable): " "$channel"
+    prompt_line "Update channel URL [${channel:-off}] (Enter to keep, 'off' or 'clear' to disable): " "$channel"
     case $reply in off|clear) reply= ;; esac
     if validate_channel "$reply"; then
       if [ -z "$reply" ] || [ "$reply" != "$channel" ]; then
@@ -2134,7 +2138,7 @@ setup_wizard() {
   done
   prompt_channel_keys true
   while :; do
-    prompt_line "Backup target [${backup_to:-off}] (Enter for default, 'off' or 'clear' to disable): " "$backup_to"
+    prompt_line "Backup target [${backup_to:-off}] (Enter to keep, 'off' or 'clear' to disable): " "$backup_to"
     case $reply in off|clear) reply= ;; esac
     if [[ $reply =~ $backup_credentials_re ]]; then
       echo "Enter the repository without a password or query string. Put credentials in /persist/vps/secrets/backup.env." >&2

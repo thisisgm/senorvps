@@ -13,7 +13,7 @@ Keep a provider console open to watch the first reboot. The console is view-only
 
 ## Preview and install
 
-The interactive wizard asks for a server name, admin SSH keys, a time zone, and confirmation. Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `clear` at the update channel prompt in advanced options. On minimal Debian as `root` without `sudo` or `curl`, install `curl` and run the wizard directly:
+The interactive wizard asks for a server name, admin SSH keys, a time zone, and confirmation. Fresh direct installs use the public channel at `https://releases.thisisgm.com` for fast binary installs, with signed updates checked daily. Opt out with `--channel ""` or enter `off` or `clear` at the update channel prompt in advanced options. On minimal Debian as `root` without `sudo` or `curl`, install `curl` and run the wizard directly:
 
 ```bash
 apt-get update && apt-get install -y curl
