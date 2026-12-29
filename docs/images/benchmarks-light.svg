@@ -59,16 +59,16 @@
   <text class="mono pill secondary" x="1407.5" y="84" text-anchor="middle">VERIFIED BENCHMARKS</text>
 
   <g aria-label="First-try tasks and agent efficiency">
-    <path class="rule" d="M76 145.5H1524 M76 276.5H1524 M449.5 146V276 M744.5 146V276 M944.5 146V276 M1234.5 146V276"/>
+    <path class="rule" d="M76 145.5H1524 M76 276.5H1524 M449.5 146V276 M766.5 146V276 M944.5 146V276 M1234.5 146V276"/>
     <text class="metric" x="76" y="202">78 / 78</text>
     <text class="metric-label" x="76" y="232">First-try tasks</text>
     <text class="mono note secondary" x="76" y="257">vs 56 / 78 t3OS · R31/32 reruns</text>
     <text class="metric" x="476" y="202">-60%</text>
     <text class="metric-label" x="476" y="232">Shell calls</text>
     <text class="mono note secondary" x="476" y="257">8 vs 20 · R32, 3 agents</text>
-    <text class="metric" x="771" y="202">0 vs 10</text>
-    <text class="metric-label" x="771" y="232">Env probes</text>
-    <text class="mono note secondary" x="771" y="257">5/5 pass both</text>
+    <text class="metric" x="793" y="202">0 vs 10</text>
+    <text class="metric-label" x="793" y="232">Env probes</text>
+    <text class="mono note secondary" x="793" y="257">5/5 pass both</text>
     <text class="metric" x="971" y="202">-46%</text>
     <text class="metric-label" x="971" y="232">Est. tokens</text>
     <text class="mono note secondary" x="971" y="257">9,358 vs 17,192</text>
