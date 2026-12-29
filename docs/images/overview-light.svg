@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+  <title id="title">SeñorVPS overview</title>
+  <desc id="desc">One-command NixOS for T3 Code with zero public inbound ports, lower agent overhead, faster tools, signed updates, automatic recovery, and fleet management.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #09090b; }
+    .mono, .mono text { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .secondary { fill: #52525b; }
+    .muted { fill: #71717a; }
+    .accent { fill: #2563eb; }
+    .strong { fill: #18181b; font-weight: 500; }
+    .rule { fill: none; stroke: #e4e4e7; stroke-width: 1; }
+    .surface { fill: #fafafa; }
+    .pill { font-size: 15px; font-weight: 500; letter-spacing: .08em; }
+    .kicker { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
+    .footer { font-size: 16px; }
+    .headline { font-size: 46px; font-weight: 600; letter-spacing: -.032em; }
+    .headline-secondary { font-weight: 500; }
+    .cell-title { font-size: 24px; font-weight: 600; letter-spacing: -.022em; }
+    .body { font-size: 17.5px; }
+    .code { font-size: 15.5px; font-weight: 400; }
+  </style>
+  <defs>
+    <radialGradient id="ambient" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(920 0 0 440 1344 -54)">
+      <stop stop-color="#2563eb" stop-opacity=".055"/>
+      <stop offset=".62" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="900" fill="#ffffff"/>
+  <rect width="1600" height="900" fill="url(#ambient)"/>
+
+  <g transform="translate(76 52)" aria-label="S3ÑORVPS">
+    <g transform="translate(26.225 26) scale(.225) translate(-128.5 -128.5)">
+      <circle cx="128.5" cy="128.5" r="109" fill="#141414"/>
+      <g fill="#fff">
+        <path d="M89 74.8Q91.5 28.9 112.4 29.4C121.4 29.6 134.5 46.6 143.3 59.8Q114.7 66.6 89 74.8Z"/>
+        <path d="M38.6 109.7Q34.1 103.6 41.7 99.9C64 87.1 170.4 56.5 195.6 55.1Q201.6 54.5 201.6 61.1C184.1 57.1 47.8 97.8 38.6 109.7Z"/>
+        <path d="M39.7 111.2L53.2 116.3 59 99.7 75.5 106.7 84.1 90.6 100.6 98.6 109.8 83 126.2 91 135.8 75.2 151.7 83.9 160.2 68.5 175.1 77.4 183.4 63.8 195.6 74.4 201.5 63.6Q199.5 88.4 187.2 94.1C154.7 98.4 96.1 113.2 68.4 127.4Q52.6 126.7 39.7 111.2Z"/>
+        <path fill="#141414" d="M55.9 121L61.2 105.1 77 111.6 85.8 96.2 102.1 103.9 111 88.3 127.5 96.1 137.1 80.5 153.1 89.1 161.3 74.4 176.6 82.9 184 69.9 195 80.3Q123.3 94.4 55.9 121Z"/>
+        <path d="M130.7 108Q151 102 169.2 99.2Q173 104.7 170.3 112.2Q169.6 114.3 171.6 115.8L184.2 132.1C187.4 136.1 183.1 138.5 180.1 138.1L174.5 139.3C165 135.3 160 141.5 154.3 147.3C148.9 152.6 143.3 150.4 141.2 144.2C133.3 155.7 151.2 171.1 175.1 152.1L178.4 155.2 174.5 161C182 184.1 149 180.4 125.4 164.9C121.9 168.9 140.7 180.5 149 183Q145.3 197.9 141.5 206.6Q120.3 185.6 96.8 168.7Q101.6 158.7 104.3 146.8Q112.6 151.8 114.5 147.6Q114.4 146.5 111.6 146.8C101.8 146.6 94.4 131.8 101.1 124.8C106.5 119.2 112.7 121.5 117.1 129.8Q124.8 130.8 126.4 127.9Q130.8 121.6 130.7 108Z"/>
+        <path d="M75.3 184.2L82.6 178.8Q114.8 199.6 146.3 229.7Q154.3 212.6 159.2 197.7L166.1 204.1 154.9 234.2A109 109 0 0 1 140.8 236.8Q108 206 75.3 184.2Z"/>
+      </g>
+    </g>
+    <g fill="#1f2328" transform="translate(64.7 28) scale(.642857) translate(0 -65)">
+      <path d="M0 87.5L4.9 77.7C10 81.4 16.8 83.6 23.4 83.6C31.1 83.6 34.1 81.1 34.1 77.6C34.1 66.9 1.2 74.4 1.2 53.5C1.2 43.7 9.3 36 25 36C31.9 36 39 37.7 44.3 41L39.9 50.8C34.9 47.9 29.7 46.4 24.9 46.4C17.2 46.4 14.3 49.3 14.3 52.9C14.3 63.5 47.2 56.2 47.2 76.7C47.2 86.3 38.9 94 23.3 94C14.6 94 5.4 91.4 0 87.5Z"/>
+      <path transform="translate(-13.25 0)" d="M86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"/>
+      <path transform="translate(103 0)" d="M0 93V37H10.7L38.5 71V37H51.3V93H40.7L12.8 59V93ZM9 33.6C9.3 27.7 12.9 24.7 19 24.7C24.5 24.7 28.5 28.1 32 28.1C34.4 28.1 35.6 26.9 35.9 24.8H42.3C42 30.6 38.4 33.7 32.3 33.7C26.8 33.7 22.8 30.1 19.3 30.1C16.9 30.1 15.7 31.3 15.4 33.6Z"/>
+      <path transform="translate(161 0)" d="M30.8 94C13.1 94 0 81.7 0 65S13.1 36 30.8 36S61.6 48.3 61.6 65S48.5 94 30.8 94ZM30.8 83C40.8 83 48.5 75.7 48.5 65S40.8 47 30.8 47S13.1 54.3 13.1 65S20.8 83 30.8 83Z"/>
+      <path transform="translate(229 0)" d="M0 93V37H24.3C39.3 37 48.7 44.8 48.7 57.3C48.7 65.7 44.5 71.9 37.2 75L49.8 93H35.9L25.1 77.4H13V93ZM13 66.9H23.5C31.5 66.9 35.5 63.3 35.5 57.3S31.5 47.6 23.5 47.6H13Z"/>
+      <path transform="translate(281 0)" d="M0 37H14.1L31.1 77 48.4 37H61.4L37.2 93H24.4Z"/>
+      <path transform="translate(347 0)" d="M0 93V37H24.3C39.3 37 48.7 44.8 48.7 57.3S39.3 77.6 24.3 77.6H13V93ZM13 67H23.5C31.5 67 35.5 63.4 35.5 57.3S31.5 47.6 23.5 47.6H13Z"/>
+      <path transform="translate(400.2 0)" d="M0 87.5L4.9 77.7C10 81.4 16.8 83.6 23.4 83.6C31.1 83.6 34.1 81.1 34.1 77.6C34.1 66.9 1.2 74.4 1.2 53.5C1.2 43.7 9.3 36 25 36C31.9 36 39 37.7 44.3 41L39.9 50.8C34.9 47.9 29.7 46.4 24.9 46.4C17.2 46.4 14.3 49.3 14.3 52.9C14.3 63.5 47.2 56.2 47.2 76.7C47.2 86.3 38.9 94 23.3 94C14.6 94 5.4 91.4 0 87.5Z"/>
+    </g>
+  </g>
+  <rect class="rule surface" x="1193.5" y="59.5" width="330" height="38" rx="19"/>
+  <text class="mono pill secondary" x="1358.5" y="84" text-anchor="middle">ONE-COMMAND NIXOS FOR T3 CODE</text>
+
+  <text class="headline" x="76" y="189">Turn any Ubuntu or Debian VPS into a</text>
+  <text class="headline headline-secondary secondary" x="76" y="241">fast, locked-down, self-healing NixOS agent host.</text>
+  <path class="rule" d="M76 285.5H1524 M76 547.5H1524 M559.5 286V808 M1041.5 286V808"/>
+
+  <g transform="translate(76 0)">
+    <text class="mono kicker accent" y="333">01 / NETWORK</text>
+    <text class="cell-title" y="372">Zero public inbound ports</text>
+    <text class="body secondary" y="409">SSH and HTTPS run over <tspan class="strong">Tailscale only</tspan> after setup.
+      <tspan x="0" dy="26.25">Outbound T3 Connect works out of the box.</tspan>
+    </text>
+  </g>
+  <g transform="translate(594 0)">
+    <text class="mono kicker accent" y="333">02 / AGENT EFFICIENCY</text>
+    <text class="cell-title" y="372">60% fewer shell calls</text>
+    <text class="body secondary" y="409"><tspan class="strong">~40% fewer net tokens</tspan> vs t3OS via built-in
+      <tspan x="0" dy="26.25"><tspan class="mono code strong">senormcp</tspan> and skills, with standard Linux paths</tspan>
+      <tspan x="0" dy="26.25">in the agent namespace.</tspan>
+    </text>
+  </g>
+  <g transform="translate(1076 0)">
+    <text class="mono kicker accent" y="333">03 / CLI SPEED</text>
+    <text class="cell-title" y="372">Up to 30x faster tools</text>
+    <text class="body secondary" y="409">Blood drop-ins (<tspan class="mono code strong">diff</tspan> 30.5x, <tspan class="mono code strong">wc</tspan> 24.6x, <tspan class="mono code strong">sort</tspan> 7.8x,
+      <tspan x="0" dy="26.25"><tspan class="mono code strong">jq</tspan> 2.6x, <tspan class="mono code strong">fd</tspan> 2.5x) plus 2.4x faster <tspan class="mono code strong">git status</tspan>.</tspan>
+    </text>
+  </g>
+
+  <g transform="translate(76 0)">
+    <text class="mono kicker accent" y="594">04 / 24/7 UPDATES</text>
+    <text class="cell-title" y="633">Signed binaries &amp; rollback</text>
+    <text class="body secondary" y="670">Zero local builds. Restarts wait for active T3 runs,
+      <tspan x="0" dy="26.25">and failed updates or boots <tspan class="strong">roll back automatically</tspan>.</tspan>
+    </text>
+  </g>
+  <g transform="translate(594 0)">
+    <text class="mono kicker accent" y="594">05 / RELIABILITY</text>
+    <text class="cell-title" y="633">Self-healing ops &amp; alerts</text>
+    <text class="body secondary" y="670"><tspan class="mono code strong">zswap</tspan>, <tspan class="mono code strong">systemd-oomd</tspan>, Nix GC, weekly T3
+      <tspan x="0" dy="26.25">maintenance, and <tspan class="strong">live MCP alerts</tspan> when OOM</tspan>
+      <tspan x="0" dy="26.25">kills or crashes happen.</tspan>
+    </text>
+  </g>
+  <g transform="translate(1076 0)">
+    <text class="mono kicker accent" y="594">06 / SCALE</text>
+    <text class="cell-title" y="633">Secrets &amp; multi-VPS fleet</text>
+    <text class="body secondary" y="670">Built-in <tspan class="mono code strong">secretspec</tspan> for T3 masked secrets, plus
+      <tspan x="0" dy="26.25"><tspan class="mono code strong">[fleet]</tspan> staggered updates and live <tspan class="mono code strong">fleet_status</tspan></tspan>
+      <tspan x="0" dy="26.25">load scoring.</tspan>
+    </text>
+  </g>
+
+  <path class="rule" d="M76 808.5H1524"/>
+  <g class="mono footer">
+    <text class="strong" x="76" y="848">github.com/thisisgm/senorvps</text>
+    <text class="muted" x="1524" y="848" text-anchor="end" xml:space="preserve">MIT  /  x86_64 &amp; ARM64  /  Linux 7.4</text>
+  </g>
+</svg>

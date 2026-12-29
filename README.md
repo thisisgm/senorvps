@@ -17,6 +17,12 @@
 
 SeñorVPS turns a fresh Ubuntu or Debian VPS from any provider with a supported disk layout into a private NixOS server for T3 Code. SSH and T3 Code HTTPS run over Tailscale only, with zero public TCP ports.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/overview-light.svg">
+  <img src="docs/images/overview-light.svg" alt="SeñorVPS overview: private Tailscale access, lower agent overhead, faster CLI tools, signed updates and rollback, recovery alerts, and secrets and fleet management">
+</picture>
+
 ## Install
 
 You need a Tailscale account (the free tier works) and the Tailscale client on your computer or phone. Use a fresh Ubuntu or Debian VPS (`x86_64` or ARM64) with at least 10 GB free on a plain ext4 root disk and a [supported GRUB layout](docs/install.md#before-you-start). ARM64 uses native packages and local `.deb` files. Automatic apt installs and Chromium provisioning require `x86_64`, and a fresh ARM64 boot still needs live testing. We recommend 2 GB RAM or more and tested on 8 GB.
@@ -49,7 +55,7 @@ The wizard asks for a server name, admin SSH keys, and confirmation. Fresh direc
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-light.svg">
-  <img src="docs/images/architecture-light.svg" alt="SeñorVPS architecture: Tailscale HTTPS with zero public TCP ports, T3 Code and senormcp in the agent mount namespace, and the declared NixOS host">
+  <img src="docs/images/architecture-light.svg" alt="SeñorVPS architecture: Tailscale HTTPS and SSH, T3 Code and senormcp inside the agent mount namespace, and the declared NixOS host below">
 </picture>
 
 See the [install guide](docs/install.md) and [NixOS design notes](docs/nix-way.md).
@@ -59,7 +65,7 @@ See the [install guide](docs/install.md) and [NixOS design notes](docs/nix-way.m
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/benchmarks-light.svg">
-  <img src="docs/images/benchmarks-light.svg" alt="SeñorVPS vs t3OS 0.0.8 benchmarks: Release 31/32 first-try tasks, Release 32 agent efficiency, and Release 36 command speeds">
+  <img src="docs/images/benchmarks-light.svg" alt="SeñorVPS versus t3OS 0.0.8: first-try tasks in Releases 31 and 32, Release 32 agent efficiency, and Release 36 command speedups, ties, and losses">
 </picture>
 
 Release 36 leads in text tools, Git, and Node startup, ties in Python startup, GCC, and `rg`, and trails t3OS in Bash startup, warm `npm ci`, and Node CPU work. See the [comparison](docs/comparison.md#release-36-vs-t3os-008-3-round-interleaved-medians) and [tool choices](docs/tools.md).
@@ -85,7 +91,7 @@ Want your own coding agent to set up or manage SeñorVPS for you? Point it at [A
 
 ## More
 
-[Install](docs/install.md) | [Benchmarks](docs/comparison.md) | [Chaos tests](docs/chaos.md) | [Fleet](docs/fleet.md) | [Secrets](docs/secrets.md) | [Status](docs/status.md) | [Contributing](CONTRIBUTING.md)
+[Install](docs/install.md) | [Benchmarks](docs/comparison.md) | [Chaos tests](docs/chaos.md) | [Fleet](docs/fleet.md) | [Secrets](docs/secrets.md) | [Security](SECURITY.md) | [Status](docs/status.md) | [Contributing](CONTRIBUTING.md)
 
 ## Support
 
