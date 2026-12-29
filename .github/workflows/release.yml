@@ -1,6 +1,8 @@
 name: Release
 
 on:
+  schedule:
+    - cron: '0 7 * * *'
   workflow_dispatch:
     inputs:
       version:
@@ -51,10 +53,12 @@ env:
   CHANNEL_URL: ${{ vars.CHANNEL_URL }}
   R2_BUCKET: ${{ vars.R2_BUCKET }}
   R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-  BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel }}
-  URGENT: ${{ inputs.urgent }}
-  KERNEL: ${{ inputs.kernel }}
-  TUNED_GCC: ${{ inputs.tuned_gcc }}
+  BOOTSTRAP_CHANNEL: ${{ inputs.bootstrap_channel == true }}
+  URGENT: ${{ inputs.urgent == true }}
+  KERNEL: ${{ inputs.kernel || 'latest' }}
+  TUNED_GCC: ${{ inputs.tuned_gcc == true }}
+  DRY_RUN: ${{ inputs.dry_run == true }}
+  RELEASE_VERSION: ${{ inputs.version || '' }}
 
 jobs:
   resolve:
@@ -62,14 +66,20 @@ jobs:
     environment: release
     outputs:
       version: ${{ steps.channel.outputs.version }}
+      latest_version: ${{ steps.channel.outputs.latest_version }}
       sync_mode: ${{ steps.config.outputs.sync_mode }}
+      should_release: ${{ steps.changes.outputs.should_release }}
     steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
       - name: Validate release configuration
         id: config
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           for flag in "$URGENT" "$TUNED_GCC" "$BOOTSTRAP_CHANNEL" "$DRY_RUN"; do
             [[ "$flag" == true || "$flag" == false ]] || { echo "Invalid boolean release input" >&2; exit 1; }
@@ -89,7 +99,6 @@ jobs:
       - name: Resolve version and check channel
         id: channel
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
           RESOLVE_VERSION: 'true'
         run: &check_channel |
           valid_version() {
@@ -198,11 +207,28 @@ jobs:
               rm -f -- "$channel/releases/index.json"
             fi
           fi
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nlatest_version=%s\n' "$version" "$latest" >> "$GITHUB_OUTPUT"
+      - name: Check for release-relevant changes
+        id: changes
+        env:
+          LATEST_VERSION: ${{ steps.channel.outputs.latest_version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$LATEST_VERSION" -gt 0 ]; then
+            tag="refs/tags/r$LATEST_VERSION"
+            git fetch --no-tags --depth=1 origin "$tag:$tag" || true
+            if git show-ref --verify --quiet "$tag" &&
+               git diff --quiet "$tag" HEAD -- flake.nix flake.lock server.toml os host/restore.sh; then
+              printf 'No release-relevant changes since r%s.\n' "$LATEST_VERSION"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
 
   build-x86_64:
     runs-on: ubuntu-latest
     needs: resolve
+    if: needs.resolve.outputs.should_release == 'true'
     environment: release
     env:
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
@@ -210,10 +236,7 @@ jobs:
     outputs:
       src_path: ${{ steps.build.outputs.src_path }}
     steps:
-      - &checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Install ShellCheck
         run: |
           if ! command -v shellcheck >/dev/null 2>&1; then
@@ -269,13 +292,25 @@ jobs:
       - name: Delete signing keys
         if: always()
         run: rm -f -- "$STATE_DIR/run/minisign.key" "$STATE_DIR/run/cache.sec"
-      - name: Upload signed manifest
+      - &record_cache_keys
+        name: Record cache keys
+        run: |
+          cd "$STATE_DIR/pub/channel" || exit
+          keys="$STATE_DIR/rel/keys-$SYSTEM.txt"
+          {
+            find . -maxdepth 1 -type f -name '*.narinfo' -printf '%f\n' &&
+            find nar -maxdepth 1 -type f -printf '%p\n'
+          } | LC_ALL=C sort -u > "$keys"
+          [ -s "$keys" ] || { echo "Empty cache key list for $SYSTEM" >&2; exit 1; }
+      - name: Upload signed manifest and cache keys
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ needs.resolve.outputs.version }}
           path: |
             release-staging/rel/${{ needs.resolve.outputs.version }}.json
             release-staging/rel/${{ needs.resolve.outputs.version }}.json.minisig
+            release-staging/rel/keys-x86_64-linux.txt
+          retention-days: 7
           if-no-files-found: error
           overwrite: true
       - &upload_cache
@@ -301,6 +336,7 @@ jobs:
   build-aarch64:
     runs-on: ubuntu-24.04-arm
     needs: resolve
+    if: needs.resolve.outputs.should_release == 'true'
     environment: release
     env:
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
@@ -332,11 +368,22 @@ jobs:
       - name: Delete signing keys
         if: always()
         run: rm -f -- "$STATE_DIR/run/cache.sec"
+      - *record_cache_keys
+      - name: Upload ARM64 cache keys
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-keys-aarch64-${{ needs.resolve.outputs.version }}
+          path: release-staging/rel/keys-aarch64-linux.txt
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
       - *upload_cache
 
   publish:
     runs-on: ubuntu-latest
     needs: [resolve, build-x86_64, build-aarch64]
+    if: needs.resolve.outputs.should_release == 'true'
+    permissions: { contents: write }
     environment: release
     env:
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
@@ -350,7 +397,10 @@ jobs:
             echo "Architecture builds produced different or missing release source paths" >&2
             exit 1
           fi
-      - *checkout
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Install minisign
         run: |
           if ! command -v minisign >/dev/null 2>&1; then
@@ -362,6 +412,24 @@ jobs:
         with:
           name: release-${{ needs.resolve.outputs.version }}
           path: release-staging/rel
+      - name: Download ARM64 cache keys
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-keys-aarch64-${{ needs.resolve.outputs.version }}
+          path: release-staging/rel
+      - name: Merge and validate cache keys
+        run: |
+          rel="$STATE_DIR/rel"
+          pattern='[0-9a-df-np-sv-z]{32}\.narinfo|nar/[^/[:space:]]+'
+          for system in x86_64-linux aarch64-linux; do
+            keys="$rel/keys-$system.txt"
+            if ! LC_ALL=C grep -Ex "$pattern" "$keys" | cmp -s "$keys" -; then
+              echo "Empty or invalid cache keys for $system" >&2
+              exit 1
+            fi
+          done
+          LC_ALL=C sort -u -- "$rel/keys-x86_64-linux.txt" "$rel/keys-aarch64-linux.txt" \
+            > "$rel/$RELEASE_VERSION.keys"
       - name: Verify signed manifest
         env:
           RELEASE_SOURCE: ${{ needs.build-x86_64.outputs.src_path }}
@@ -394,3 +462,80 @@ jobs:
             aws s3 cp "$channel/$path" "$remote/$path" --endpoint-url "$R2_ENDPOINT" \
               --only-show-errors --cache-control 'public, max-age=60, must-revalidate'
           done
+      - name: Publish immutable cache key manifest
+        if: needs.resolve.outputs.sync_mode == 'r2'
+        env: *r2_credentials
+        run: |
+          keys="$STATE_DIR/rel/$RELEASE_VERSION.keys"
+          remote="s3://$R2_BUCKET/gc/$RELEASE_VERSION.keys"
+          aws s3 cp "$keys" "$remote" --endpoint-url "$R2_ENDPOINT" \
+            --no-overwrite --only-show-errors --cache-control 'public, max-age=31536000, immutable'
+          if ! aws s3 cp "$remote" - --endpoint-url "$R2_ENDPOINT" --only-show-errors | cmp -s "$keys" -; then
+            echo "R2 immutable cache key manifest differs for release $RELEASE_VERSION" >&2
+            exit 1
+          fi
+      - name: Create GitHub Release
+        if: needs.resolve.outputs.sync_mode == 'r2'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rel="$STATE_DIR/rel"
+          tag="r$RELEASE_VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub Release $tag already exists"
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag" &&
+             [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]; then
+            echo "Tag $tag points to a different commit" >&2
+            exit 1
+          fi
+
+          channel=https://releases.thisisgm.com
+          manifest="$RELEASE_VERSION.json"
+          notes="$rel/release-notes.md"
+          {
+            printf 'Channel: %s\n\n' "$channel"
+            printf -- '- Manifest: %s/releases/%s\n' "$channel" "$manifest"
+            printf -- '- Signature: %s/releases/%s.minisig\n' "$channel" "$manifest"
+            echo '- Architectures: x86_64-linux, aarch64-linux'
+            printf -- '- Kernel: %s\n- Urgent: %s\n' "$KERNEL" "$URGENT"
+            echo
+            echo 'Use the committed public key to verify the downloaded files.'
+            echo
+            echo '```sh'
+            printf 'minisign -Vqm %s -x %s.minisig -P "%s"\n' "$manifest" "$manifest" \
+              "\$(tr -d '[:space:]' < keys/release.pub)"
+            echo '```'
+          } > "$notes"
+
+          prev="refs/tags/r$((RELEASE_VERSION - 1))"
+          if git show-ref --verify --quiet "$prev"; then
+            pins=os/pkgs/newest.json
+            if git cat-file -e "$prev:$pins" 2>/dev/null; then
+              git show "$prev:$pins" > "$rel/previous-pins.json"
+            else
+              echo '{}' > "$rel/previous-pins.json"
+            fi
+            {
+              printf '\n## Commits since %s\n\n' "${prev##*/}"
+              git log --format='- %H' "$prev..HEAD"
+              printf '\n## Updated tool versions\n\n'
+              changes=$(jq -rn --slurpfile old "$rel/previous-pins.json" --slurpfile new "$pins" '
+                $old[0] as $o | $new[0] as $n |
+                (($o + $n) | keys[]) as $k |
+                ($o[$k].version // "none") as $before |
+                ($n[$k].version // "none") as $after |
+                select($before != $after) |
+                "- \($k) changed from \($before) to \($after)."
+              ')
+              printf '%s\n' "${changes:-- No tool version changes.}"
+            } >> "$notes"
+          fi
+
+          gh release create "$tag" "$rel/$manifest" "$rel/$manifest.minisig" \
+            --target "$GITHUB_SHA" --title "Release $RELEASE_VERSION" --notes-file "$notes"
+      - name: Prune unreferenced R2 cache objects
+        if: needs.resolve.outputs.sync_mode == 'r2'
+        env: *r2_credentials
+        run: DRY_RUN=0 bash host/prune-r2.sh "$RELEASE_VERSION" 7 24
