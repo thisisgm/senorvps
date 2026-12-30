@@ -8,7 +8,7 @@
 - Services run as your own user and start again after a restart of the server. PostgreSQL, Redis, MariaDB and nginx start when you install them.
 - Work that must outlive this chat, such as a long build or a dev server: `systemd-run --user -d --unit=<name> --expand-environment=no <command>`. T3 Code can restart at night to update, and stops everything else that you started.
 - Docker commands work (they use Podman).
-- For fast HTML, PDF or Office to Markdown without JS, use `fcb scrape <url> --markdown` (also `crawl`, `map`; set `FIRECRAWL_CLOUD=off` to keep everything strictly local).
+- For fast HTML, PDF or Office to Markdown without JS, use `fcb scrape <url> --markdown` (also `crawl`, `map`; public pages only, unaudited TLS; default `FIRECRAWL_CLOUD=auto` retries failed public URLs via Firecrawl Cloud; pass `FIRECRAWL_CLOUD=off` for tokenized URLs or strictly local runs).
 - To open, test or screenshot a web page, including JS-rendered pages and forms, use `agent-browser` (`open <url>`, `get title`, `screenshot <path>`, `snapshot`, `close`) or Playwright with `channel: "chrome"`. Use the desktop tools for a login, or if your user wants to watch. Call `screen_info` first.
 - At the login page of a website, ask your user to sign in on your screen, not in chat.
 - Other agents share this server. Before a large build or delegating work, check `free -h`, `nproc`, and `fleet_status` (multi-node `[fleet]` headroom and drain awareness).

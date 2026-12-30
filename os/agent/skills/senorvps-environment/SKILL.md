@@ -16,7 +16,7 @@ description: SenorVPS server environment, package installation, preinstalled fas
 - Images, media and archives: `vips` (for example `vips thumbnail in.jpg out.jpg 1200`), `magick`, `ffmpeg`, `yt-dlp`, `pigz`.
 - Build and run: `kache`, `mold`, `sccache`, `gcc`, `g++`, `cargo`, `cargo-nextest`, `rustc`, `go`, `node`, `pnpm`, `bun`, `python3`, `uv`.
 - Browser and screens: `agent-browser` (`open`, `get title`, `screenshot`, `snapshot`, `close`), Playwright (`channel: "chrome"`), and the `desktop` MCP tools (`screen_info` first for logins).
-- Static pages and documents: `fcb scrape <url> --markdown` (`crawl`, `map`; PDF/Office to Markdown; fast, no JS; set `FIRECRAWL_CLOUD=off` to keep everything strictly local). Use `agent-browser` or Playwright for JS-rendered pages, forms, and screenshots.
+- Static pages and documents: `fcb scrape <url> --markdown` (`crawl`, `map`; PDF/Office to Markdown; fast, no JS; public pages only, unaudited TLS; default `FIRECRAWL_CLOUD=auto` retries failed public URLs via Firecrawl Cloud; use `FIRECRAWL_CLOUD=off` for tokenized URLs or strictly local runs). Use `agent-browser` or Playwright for JS-rendered pages, forms, and screenshots.
 
 ## Long-running jobs
 - Work that must outlive a chat, such as a build or dev server:
