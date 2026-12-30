@@ -128,7 +128,7 @@ validate_json() {
     def valid_version: type == "string" and length > 0 and test("^[0-9A-Za-z.+_-]+$");
     def https_url: type == "string" and startswith("https://");
     def sha256_hex: type == "string" and test("^[0-9a-f]{64}$");
-    (keys | sort) == (["rg", "yq", "kache", "ast-grep", "delta", "just", "lazygit", "docker-compose", "shellcheck", "uv", "mold", "pnpm", "crun", "gh", "bun", "secretspec", "git", "agent-browser", "blood"] | sort) and
+    (keys | sort) == (["rg", "yq", "kache", "ast-grep", "delta", "just", "lazygit", "docker-compose", "shellcheck", "uv", "mold", "pnpm", "crun", "gh", "bun", "secretspec", "fcb", "git", "agent-browser", "blood"] | sort) and
     (all(.[]; (.version | valid_version) and (.url | https_url) and (.sha256 | sha256_hex))) and
     (all(del(.git)[]; (.aarch64.url | https_url) and (.aarch64.sha256 | sha256_hex))) and
     (.["agent-browser"].npm_url | https_url) and
@@ -158,6 +158,7 @@ crun containers/crun ^crun-[0-9.]+-linux-amd64$ ^crun-[0-9.]+-linux-arm64$
 gh cli/cli linux_amd64\.tar\.gz$ linux_arm64\.tar\.gz$
 bun oven-sh/bun ^bun-linux-x64-baseline\.zip$ ^bun-linux-aarch64\.zip$
 secretspec cachix/secretspec ^secretspec-x86_64-unknown-linux-musl\.tar\.xz$ ^secretspec-aarch64-unknown-linux-musl\.tar\.xz$
+fcb firecrawl/firecrawl-blood ^fcb-linux-x86_64$ ^fcb-linux-arm64$
 L
     get_git
     get_agent_browser

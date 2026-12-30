@@ -84,6 +84,7 @@ stdenvNoCC.mkDerivation {
     assert senormcp.yaml is not None, "PyYAML must be available to the server"
     assert len(senormcp.SERVER_INSTRUCTIONS) <= 1450, len(senormcp.SERVER_INSTRUCTIONS)
     assert "secretspec" in senormcp.TOOL_NAMES, senormcp.TOOL_NAMES
+    assert "fcb" in senormcp.TOOL_NAMES, senormcp.TOOL_NAMES
     for allowed_addr in (
         "127.0.0.1",
         "::1",
@@ -302,6 +303,7 @@ stdenvNoCC.mkDerivation {
         "btop",
         "fleet_status",
         "secretspec",
+        "fcb",
         "senorvps-environment",
     )
     for label, payload in (

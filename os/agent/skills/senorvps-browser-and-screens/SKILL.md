@@ -9,6 +9,7 @@ description: Headless browser automation with agent-browser or Playwright and in
 
 ## Headless web work
 - Use `agent-browser` for browsing, form filling, page reads, and screenshots. Core workflow: `agent-browser open <url>`, `agent-browser get title`, `agent-browser snapshot -i`, `agent-browser click/fill`, `agent-browser screenshot <path>`, `agent-browser close`. Use `agent-browser --help` only if an uncommon subcommand is needed.
+- For fast HTML, PDF or Office to Markdown without JS, use `fcb scrape <url> --markdown` (also `crawl`, `map`; set `FIRECRAWL_CLOUD=off` to keep everything strictly local). Use `agent-browser` or Playwright (`channel: "chrome"`) for JS-rendered pages, forms, and screenshots.
 - Without a harness session ID, pass `--session <unique-task-id>` on every `agent-browser` command. Reuse the same ID for the task so concurrent shells have separate sessions.
 - Use Playwright with Chromium when a script is already written for it. Set `channel: "chrome"`. Automatic Chromium and apt package table provisioning are available on x86_64. On ARM64, install a compatible browser separately.
 - Prefer headless browser tools for pages that need no human login.

@@ -143,6 +143,15 @@
       "sha256": "94e3c053c2f331e2bbae198ea3fa8d60fd41b071fef091e246a2acb27e967765"
     }
   },
+  "fcb": {
+    "version": "0.5.0",
+    "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-x86_64",
+    "sha256": "793ef28b7f3018c0bc078afa49a71a897ff0befd49ced2f35c38c728f44e4c3b",
+    "aarch64": {
+      "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-arm64",
+      "sha256": "0ca78277a20dd172c989075c9e089c06840c89f468b653f40dd85bbc50eeb2fa"
+    }
+  },
   "git": {
     "version": "2.98.0",
     "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.98.0.tar.xz",

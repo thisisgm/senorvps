@@ -52,7 +52,7 @@ pkgs.testers.runNixOSTest {
         server.fail("runuser -u agent -- cat /etc/shadow")
     with subtest("tools answer"):
         assert agent("echo [3,4] | jq -c 'map(.+1)'") == "[4,5]"
-        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc cargo-nextest sccache btop secretspec; do $t --version || exit 1; done")
+        agent("for t in git rg fd uv bun pnpm gh yq just delta podman gcc cargo-nextest sccache btop secretspec fcb; do $t --version || exit 1; done")
         agent("echo 'int main(){return 0;}' > m.c && gcc m.c -o m && ./m")
     with subtest("fleet health and status"):
         server.succeed("test -e /etc/vps/fleet.json")

@@ -8,6 +8,7 @@ The original selection tests ran on 2026-12-27 against t3OS 0.0.8, in a containe
 | Tool | Job | Result |
 | --- | --- | --- |
 | agent-browser 0.45.1 (Apache-2.0) | Agent drives a web page | Fills a form right, two agents at once each in their own browser, closes itself when idle. Reads a page as 284 to 17,346 characters of buttons and fields |
+| fcb 0.5.0 (AGPL-3.0) | HTML, PDF and Office to Markdown, crawl, map | CLI only instead of default MCP: `fcb mcp` `tools/list` is 41-50 KB, about 10-12k tokens. Pre-alpha Blood, TLS 1.3. No JS rendering. Default `FIRECRAWL_CLOUD=auto` supports `fcb login`, `fcb search`, and blocked-page fallback while keeping private addresses local; `FIRECRAWL_CLOUD=off` disables Cloud. Measured on x86_64 Linux: 0.5 ms startup, 1.3 ms local HTML to Markdown, 2.6 ms local PDF to Markdown, ~20 ms 100-page local crawl, 9.2 MiB idle RSS |
 | kache 2.6.1 (Apache-2.0) | Rust builds | Reduced build time from 4.2 s to 0.3 s in a new copy of the same project. Editing the main program added about 0.1 s. All tested changes built correctly. |
 | mold (MIT) | Linking | On hand, not the default. 300-file C++ program: 276 ms to 42 ms. Fails with linker scripts and `-b binary`. No gain for Rust, which already uses LLD |
 | Blood 0.0.25: jq, fd, sort, diff, wc | Same names as usual | jq 221 to 14 ms, diff 154 to 9, wc 54 to 4, sort 46 to 11, fd 8.3 to 3.5 |
@@ -45,6 +46,7 @@ The original selection tests ran on 2026-12-27 against t3OS 0.0.8, in a containe
 | bsqlite | sqlite3 | Bulk deletes up to 123 times slower, and SQL features are missing |
 | gush, bpip | npm, pip | Days old. pnpm, bun and uv are already fast |
 | Lightpanda | Headless Chrome | No pixel layout, so no real screenshots. AGPL-3.0 |
+| Kitesurf (Apache-2.0) | Playwright + Chrome | Cloudflare warns not to open untrusted sites with local Kitesurf because `workerd` is not a hardened sandbox, even in Docker. Local Docker holds ~350 MiB idle and ~550 MiB active versus Playwright + Chrome 242 MB active and 0 MB idle. Container and Bazel-only packaging, no standalone Linux binary. Already usable on demand via `podman run` for trusted localhost e2e tests or over CDP against a Cloudflare Workers deployment |
 
 ## Tool versions and benchmarks in Release 19
 

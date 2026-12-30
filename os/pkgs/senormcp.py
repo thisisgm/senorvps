@@ -52,7 +52,8 @@ SERVER_INSTRUCTIONS = (
     "jq, sort, diff, wc (fast shims), yq, sqlite3, pdftotext; vips "
     "(vips thumbnail) magick ffmpeg yt-dlp pigz; "
     "node pnpm bun python3 uv go cargo rustc gcc g++ mold kache docker "
-    "podman docker-compose; agent-browser (open <url>, get title, "
+    "podman docker-compose; fcb (HTML/PDF/Office to Markdown, no JS), "
+    "agent-browser (open <url>, get title, "
     "screenshot <path>, snapshot, close), Playwright (channel: "
     "\"chrome\"), desktop MCP (screen_info "
     "first for logins). Persistent background jobs: systemd-run --user "
@@ -152,6 +153,7 @@ TOOL_NAMES = (
     "docker-compose",
     "google-chrome",
     "secretspec",
+    "fcb",
 )
 
 TOOLS = [
