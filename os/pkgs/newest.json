@@ -144,12 +144,12 @@
     }
   },
   "fcb": {
-    "version": "0.5.0",
-    "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-x86_64",
-    "sha256": "793ef28b7f3018c0bc078afa49a71a897ff0befd49ced2f35c38c728f44e4c3b",
+    "version": "0.6.0",
+    "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.6.0/fcb-linux-x86_64",
+    "sha256": "7b2d6ae937367aa9c533ebf787353dd3ceb74aa8651978db4c5eccce11101062",
     "aarch64": {
-      "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.5.0/fcb-linux-arm64",
-      "sha256": "0ca78277a20dd172c989075c9e089c06840c89f468b653f40dd85bbc50eeb2fa"
+      "url": "https://github.com/firecrawl/firecrawl-blood/releases/download/v0.6.0/fcb-linux-arm64",
+      "sha256": "7f36679a43de3a6745033fd2a0742d861fcdd44e8f379a858d4c71321032b713"
     }
   },
   "git": {
